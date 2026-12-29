@@ -9,6 +9,8 @@
 pub mod ap2_bridge;
 pub mod ap2_contract;
 pub mod auth;
+pub mod canonical;
+pub mod crypto;
 pub mod domain;
 pub mod engine;
 pub mod fixtures;
@@ -31,6 +33,19 @@ pub use ap2_contract::{
 pub use auth::{
     AgentCredential, AgentRecord, AgentRegistry, ApprovalRegistry, HumanUserCredential,
     PrincipalRole, UserApprovalRecord,
+};
+pub use canonical::{
+    canonical_bytes, canonical_sha256, canonical_sha256_hex, canonicalize_value,
+    CanonicalAgentHttpSigPayloadV1, CanonicalApprovalPayloadV1, CanonicalError,
+    CanonicalMissionPayloadV1, CanonicalPermitPayloadV1, CanonicalRequestEnvelopeV1,
+    CANONICAL_AGENT_HTTP_SIG_V1, CANONICAL_APPROVAL_V1, CANONICAL_MISSION_V1, CANONICAL_PERMIT_V1,
+    CANONICAL_REQUEST_V1,
+};
+pub use crypto::{
+    decrypt_aes256_gcm, encrypt_aes256_gcm, generate_csprng_bytes,
+    is_forbidden_weak_or_fixture_key, reencrypt_to_active, verify_ed25519_http_request, AADContext,
+    CryptoError, EncryptedEnvelope, KeyPurpose, KeyRing, RuntimeKeyConfig, RuntimeMode,
+    VersionedSecretKey, AAD_FORMAT_VERSION_V1, AES_GCM_ENVELOPE_VERSION_V1,
 };
 pub use domain::{
     format_utc_timestamp, AuthorizationPermit, AuthorizationRequest, AuthorizationResponse,

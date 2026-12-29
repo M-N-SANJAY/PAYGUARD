@@ -221,6 +221,8 @@ pub struct AuthorizationPermit {
     pub checkout_hash: String,
     pub issued_at_unix_ts: i64,
     pub expires_at_unix_ts: i64,
+    #[serde(default)]
+    pub signing_key_id: String,
     pub hmac_tag_hex: String,
 }
 

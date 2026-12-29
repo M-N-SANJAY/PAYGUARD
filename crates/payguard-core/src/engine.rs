@@ -9,15 +9,18 @@
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use serde::Serialize;
-use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
 use crate::ap2_bridge::{validate_ap2_response_and_claims, Ap2Verifier, VerifiedAp2Bindings};
 use crate::auth::{
-    compute_hmac_hex, verify_hmac_hex, AgentCredential, AgentRegistry, ApprovalBindingParams,
-    ApprovalRegistry, HumanUserCredential, PrincipalRole,
+    AgentCredential, AgentRegistry, ApprovalBindingParams, ApprovalRegistry, HumanUserCredential,
+    PrincipalRole,
 };
+use crate::canonical::{
+    canonical_bytes, canonical_sha256_hex, CanonicalPermitPayloadV1, CanonicalRequestEnvelopeV1,
+    CANONICAL_PERMIT_V1, CANONICAL_REQUEST_V1,
+};
+use crate::crypto::{KeyPurpose, KeyRing, RuntimeKeyConfig, VersionedSecretKey};
 use crate::domain::{
     AuthorizationPermit, AuthorizationRequest, AuthorizationResponse, Decision, FeePolicy, Mission,
     MissionStatus, ReasonCode,
@@ -101,15 +104,9 @@ impl EvalState {
     }
 }
 
-#[derive(Serialize)]
-struct CanonicalFingerprintInput<'a> {
-    auth_agent_id: &'a str,
-    request: &'a AuthorizationRequest,
-}
-
 /// Stateful deterministic authorization engine (in-memory for Phase 1; no database yet).
 pub struct AuthorizationEngine {
-    permit_signing_key: [u8; 32],
+    permit_keyring: KeyRing,
     missions: BTreeMap<String, Mission>,
     pub agents: AgentRegistry,
     pub merchants: MerchantRegistry,
@@ -125,7 +122,8 @@ pub struct AuthorizationEngine {
 }
 
 impl AuthorizationEngine {
-    /// Construct a new authorization engine with deterministic signing keys.
+    /// Construct a deterministic test/fixture authorization engine.
+    /// Runtime processes MUST use `AuthorizationEngine::new_runtime`.
     pub fn new(
         agent_auth_key: [u8; 32],
         approval_signing_key: [u8; 32],
@@ -133,8 +131,10 @@ impl AuthorizationEngine {
         human_user_id: impl Into<String>,
         human_secret_token: &str,
     ) -> Self {
+        let permit_key = VersionedSecretKey::new("test-permit-v1", 1, permit_signing_key)
+            .expect("static test key_id and version are valid");
         Self {
-            permit_signing_key,
+            permit_keyring: KeyRing::from_single_key(KeyPurpose::PermitSigningHmac, permit_key),
             missions: BTreeMap::new(),
             agents: AgentRegistry::new(agent_auth_key),
             merchants: MerchantRegistry::new(),
@@ -152,6 +152,30 @@ impl AuthorizationEngine {
             risk_evaluator: Box::new(DefaultClearRiskEvaluator),
             ap2_verifier: None,
         }
+    }
+
+    /// Construct a runtime authorization engine with validated CSPRNG/env-loaded keys
+    /// and ZERO hardcoded credentials, test users, or test agents.
+    pub fn new_runtime(keys: RuntimeKeyConfig) -> Self {
+        Self {
+            permit_keyring: keys.permit_signing_keys,
+            missions: BTreeMap::new(),
+            agents: AgentRegistry::new_with_keyring(keys.agent_auth_keys),
+            merchants: MerchantRegistry::new(),
+            merchant_history: MerchantHistoryRegistry::new(),
+            approvals: ApprovalRegistry::new_runtime(keys.approval_signing_keys),
+            spend_ledgers: HashMap::new(),
+            idempotency: HashMap::new(),
+            velocity_windows: HashMap::new(),
+            permits: HashMap::new(),
+            consumed_ap2_payment_leaf_hashes: HashSet::new(),
+            risk_evaluator: Box::new(DefaultClearRiskEvaluator),
+            ap2_verifier: None,
+        }
+    }
+
+    pub fn active_permit_key_id(&self) -> &str {
+        &self.permit_keyring.active().key_id
     }
 
     pub fn with_risk_evaluator(mut self, evaluator: Box<dyn RiskEvaluator>) -> Self {
@@ -1132,8 +1156,10 @@ impl AuthorizationEngine {
         expires_at: i64,
     ) -> AuthorizationPermit {
         let permit_id = format!("PMT_{}", Uuid::new_v4().simple());
-        let canonical = canonical_permit_payload(
+        let active_key_id = self.permit_keyring.active().key_id.clone();
+        let canonical = canonical_permit_bytes(
             &permit_id,
+            &active_key_id,
             &req.tx_id,
             &mission.mission_id,
             auth_agent_id,
@@ -1144,8 +1170,9 @@ impl AuthorizationEngine {
             &req.checkout_hash,
             issued_at,
             expires_at,
-        );
-        let hmac_tag_hex = compute_hmac_hex(&self.permit_signing_key, &canonical);
+        )
+        .expect("permit fields are strictly canonical integer/string types");
+        let (signing_key_id, _ver, hmac_tag_hex) = self.permit_keyring.sign_hmac_hex(&canonical);
 
         AuthorizationPermit {
             permit_id,
@@ -1159,13 +1186,15 @@ impl AuthorizationEngine {
             checkout_hash: req.checkout_hash.clone(),
             issued_at_unix_ts: issued_at,
             expires_at_unix_ts: expires_at,
+            signing_key_id,
             hmac_tag_hex,
         }
     }
 
     pub fn verify_permit_signature(&self, permit: &AuthorizationPermit) -> bool {
-        let canonical = canonical_permit_payload(
+        let Ok(canonical) = canonical_permit_bytes(
             &permit.permit_id,
+            &permit.signing_key_id,
             &permit.tx_id,
             &permit.mission_id,
             &permit.agent_id,
@@ -1176,8 +1205,14 @@ impl AuthorizationEngine {
             &permit.checkout_hash,
             permit.issued_at_unix_ts,
             permit.expires_at_unix_ts,
-        );
-        verify_hmac_hex(&self.permit_signing_key, &canonical, &permit.hmac_tag_hex)
+        ) else {
+            return false;
+        };
+        self.permit_keyring.verify_hmac_hex(
+            &permit.signing_key_id,
+            &canonical,
+            &permit.hmac_tag_hex,
+        )
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1282,8 +1317,9 @@ fn compute_permit_expiry(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn canonical_permit_payload(
+fn canonical_permit_bytes(
     permit_id: &str,
+    signing_key_id: &str,
     tx_id: &str,
     mission_id: &str,
     agent_id: &str,
@@ -1294,23 +1330,33 @@ fn canonical_permit_payload(
     checkout_hash: &str,
     issued_at_unix_ts: i64,
     expires_at_unix_ts: i64,
-) -> String {
-    format!(
-        "permit|{permit_id}|{tx_id}|{mission_id}|{agent_id}|{merchant_id}|{payee_id}|{authorized_amount_paise}|{}|{checkout_hash}|{issued_at_unix_ts}|{expires_at_unix_ts}",
-        currency.as_str()
-    )
+) -> Result<Vec<u8>, ReasonCode> {
+    let payload = CanonicalPermitPayloadV1 {
+        schema_version: CANONICAL_PERMIT_V1,
+        permit_id,
+        signing_key_id,
+        tx_id,
+        mission_id,
+        agent_id,
+        merchant_id,
+        payee_id,
+        authorized_amount_paise,
+        currency: currency.as_str(),
+        checkout_hash,
+        issued_at_unix_ts,
+        expires_at_unix_ts,
+    };
+    canonical_bytes(&payload).map_err(|_| ReasonCode::PermitInvalidSignature)
 }
 
 fn compute_request_fingerprint(
     auth_agent_id: &str,
     req: &AuthorizationRequest,
 ) -> Result<String, ReasonCode> {
-    let input = CanonicalFingerprintInput {
+    let input = CanonicalRequestEnvelopeV1 {
+        schema_version: CANONICAL_REQUEST_V1,
         auth_agent_id,
         request: req,
     };
-    let canonical_bytes = serde_json::to_vec(&input).map_err(|_| ReasonCode::ArithmeticOverflow)?;
-    let mut hasher = Sha256::new();
-    hasher.update(&canonical_bytes);
-    Ok(hex::encode(hasher.finalize()))
+    canonical_sha256_hex(&input).map_err(|_| ReasonCode::ArithmeticOverflow)
 }

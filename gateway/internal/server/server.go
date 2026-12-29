@@ -2,43 +2,148 @@ package server
 
 import (
 	"bytes"
+	"crypto/ed25519"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"io"
 	"log"
 	"net/http"
 	"os"
+	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
 	"github.com/payguard/gateway/internal/auth"
+	"github.com/payguard/gateway/internal/crypto"
+	pgwebauthn "github.com/payguard/gateway/internal/webauthn"
 	"github.com/payguard/gateway/internal/worker"
 )
 
-const maxRequestBodyBytes = 1 << 20 // 1 MiB
+const (
+	maxRequestBodyBytes  = 1 << 20 // 1 MiB
+	maxDispatchBodyBytes = 4096
+	defaultAgentSigSkew  = 60 * time.Second
+	headerAgentID        = "X-Payguard-Agent-Id"
+	headerKeyID          = "X-Payguard-Key-Id"
+	headerTimestamp      = "X-Payguard-Timestamp"
+	headerNonce          = "X-Payguard-Nonce"
+	headerSignature      = "X-Payguard-Signature"
+)
 
-// Server exposes PAYGUARD Phase 2 HTTP endpoints backed by one persistent Rust worker.
-type Server struct {
-	store  *auth.Store
-	worker *worker.Client
-	logger *log.Logger
-	mux    *http.ServeMux
-	nowFn  func() time.Time
+var (
+	validKeyIDRe = regexp.MustCompile(`^[A-Za-z0-9._-]{3,64}$`)
+	validNonceRe = regexp.MustCompile(`^[A-Za-z0-9._:-]{8,128}$`)
+)
+
+// Options configures optional Batch 1 cryptographic, WebAuthn, and signature skew settings.
+type Options struct {
+	KeyManager      *crypto.KeyManager
+	WebAuthn        *pgwebauthn.Service
+	AgentSigMaxSkew time.Duration
+	NowFunc         func() time.Time
 }
 
-// New constructs the HTTP gateway mux and routes.
-func New(store *auth.Store, workerClient *worker.Client, logger *log.Logger) *Server {
+// Server exposes PAYGUARD HTTP endpoints backed by one persistent Rust worker.
+type Server struct {
+	store           auth.Backend
+	worker          *worker.Client
+	km              *crypto.KeyManager
+	webauthn        *pgwebauthn.Service
+	agentSigMaxSkew time.Duration
+	logger          *log.Logger
+	mux             *http.ServeMux
+	nowFn           func() time.Time
+}
+
+func defaultDevKeyManager() (*crypto.KeyManager, error) {
+	agentRing, err := crypto.GenerateEphemeralKeyRing(crypto.PurposeAgentAuth, "dev-ephemeral-agent-auth", 1)
+	if err != nil {
+		return nil, err
+	}
+	approvalRing, err := crypto.GenerateEphemeralKeyRing(crypto.PurposeApprovalSign, "dev-ephemeral-approval", 1)
+	if err != nil {
+		return nil, err
+	}
+	permitRing, err := crypto.GenerateEphemeralKeyRing(crypto.PurposePermitSign, "dev-ephemeral-permit", 1)
+	if err != nil {
+		return nil, err
+	}
+	encRing, err := crypto.GenerateEphemeralKeyRing(crypto.PurposeDataEncryption, "dev-ephemeral-data-enc", 1)
+	if err != nil {
+		return nil, err
+	}
+	return &crypto.KeyManager{
+		Mode:              crypto.ModeDevelopment,
+		AgentAuthKeys:     agentRing,
+		ApprovalSignKeys:  approvalRing,
+		PermitSignKeys:    permitRing,
+		DataEncryptionKey: encRing,
+	}, nil
+}
+
+// NewWithOptions constructs the HTTP gateway server with explicit cryptographic and WebAuthn services.
+func NewWithOptions(store auth.Backend, workerClient *worker.Client, logger *log.Logger, opts Options) (*Server, error) {
+	if store == nil {
+		return nil, errors.New("auth backend must not be nil")
+	}
 	if logger == nil {
 		logger = log.New(io.Discard, "", 0)
 	}
+	km := opts.KeyManager
+	if km == nil {
+		var err error
+		km, err = defaultDevKeyManager()
+		if err != nil {
+			return nil, err
+		}
+	}
+	waSvc := opts.WebAuthn
+	if waSvc == nil {
+		var err error
+		waCfg := pgwebauthn.Config{
+			RPID:          "localhost",
+			RPDisplayName: "PAYGUARD",
+			RPOrigins:     []string{"http://localhost:5173", "http://127.0.0.1:5173"},
+			SessionTTL:    10 * time.Minute,
+			ChallengeTTL:  3 * time.Minute,
+		}
+		waSvc, err = pgwebauthn.NewService(waCfg, store, km)
+		if err != nil {
+			return nil, err
+		}
+	}
+	maxSkew := opts.AgentSigMaxSkew
+	if maxSkew <= 0 {
+		maxSkew = defaultAgentSigSkew
+	}
+	nowFn := opts.NowFunc
+	if nowFn == nil {
+		nowFn = func() time.Time { return time.Now().UTC() }
+	}
+
 	s := &Server{
-		store:  store,
-		worker: workerClient,
-		logger: logger,
-		mux:    http.NewServeMux(),
-		nowFn:  func() time.Time { return time.Now().UTC() },
+		store:           store,
+		worker:          workerClient,
+		km:              km,
+		webauthn:        waSvc,
+		agentSigMaxSkew: maxSkew,
+		logger:          logger,
+		mux:             http.NewServeMux(),
+		nowFn:           nowFn,
 	}
 	s.registerRoutes()
+	return s, nil
+}
+
+// New constructs the HTTP gateway mux with default development ephemeral keys and WebAuthn config.
+func New(store auth.Backend, workerClient *worker.Client, logger *log.Logger) *Server {
+	s, err := NewWithOptions(store, workerClient, logger, Options{})
+	if err != nil {
+		panic("server.New failed to initialize defaults: " + err.Error())
+	}
 	return s
 }
 
@@ -48,11 +153,29 @@ func (s *Server) Handler() http.Handler {
 
 func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("GET /healthz", s.handleHealthz)
+
+	// Agent registration, Ed25519 key lifecycle, and capability grants (admin-only).
 	s.mux.HandleFunc("POST /v1/agents/register", s.handleRegisterAgent)
+	s.mux.HandleFunc("POST /v1/agents/{agent_id}/keys", s.handleAddAgentKey)
+	s.mux.HandleFunc("POST /v1/agents/{agent_id}/keys/rotate", s.handleRotateAgentKey)
+	s.mux.HandleFunc("POST /v1/agents/{agent_id}/keys/{key_id}/revoke", s.handleRevokeAgentKey)
 	s.mux.HandleFunc("POST /v1/agents/{agent_id}/capabilities/grant", s.handleGrantCapability)
 	s.mux.HandleFunc("POST /v1/agents/{agent_id}/capabilities/revoke", s.handleRevokeCapability)
+
+	// Payment authorization and dispatch (agent-only; final authority remains in Rust).
 	s.mux.HandleFunc("POST /v1/payments/authorize", s.handleAuthorizePayment)
 	s.mux.HandleFunc("POST /v1/payments/{tx_id}/dispatch", s.handleDispatchPayment)
+
+	// WebAuthn/passkey and cookie-less short-lived bearer sessions (human users only).
+	s.mux.HandleFunc("POST /v1/auth/webauthn/register/begin", s.handleWebAuthnRegisterBegin)
+	s.mux.HandleFunc("POST /v1/auth/webauthn/register/finish", s.handleWebAuthnRegisterFinish)
+	s.mux.HandleFunc("POST /v1/auth/webauthn/login/begin", s.handleWebAuthnLoginBegin)
+	s.mux.HandleFunc("POST /v1/auth/webauthn/login/finish", s.handleWebAuthnLoginFinish)
+	s.mux.HandleFunc("GET /v1/auth/session", s.handleGetSession)
+	s.mux.HandleFunc("POST /v1/auth/session/rotate", s.handleRotateSession)
+	s.mux.HandleFunc("POST /v1/auth/session/logout", s.handleLogoutSession)
+	s.mux.HandleFunc("GET /v1/auth/webauthn/credentials", s.handleListWebAuthnCredentials)
+	s.mux.HandleFunc("POST /v1/auth/webauthn/credentials/{credential_id}/revoke", s.handleRevokeWebAuthnCredential)
 }
 
 type apiError struct {
@@ -103,12 +226,19 @@ func extractBearerToken(r *http.Request) (string, bool) {
 	return token, true
 }
 
-func decodeStrictJSON(w http.ResponseWriter, r *http.Request, dst any) error {
-	r.Body = http.MaxBytesReader(w, r.Body, maxRequestBodyBytes)
+func readBoundedBody(w http.ResponseWriter, r *http.Request, limit int64) ([]byte, error) {
+	if r.Body == nil {
+		return nil, nil
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, limit)
 	body, err := io.ReadAll(r.Body)
 	if err != nil {
-		return errors.New("failed to read request body or body exceeds limit")
+		return nil, errors.New("failed to read request body or body exceeds limit")
 	}
+	return body, nil
+}
+
+func decodeStrictJSONBytes(body []byte, dst any) error {
 	if len(bytes.TrimSpace(body)) == 0 {
 		return errors.New("request body must not be empty")
 	}
@@ -123,12 +253,15 @@ func decodeStrictJSON(w http.ResponseWriter, r *http.Request, dst any) error {
 	return nil
 }
 
-func decodeEmptyOrEmptyObject(w http.ResponseWriter, r *http.Request) error {
-	r.Body = http.MaxBytesReader(w, r.Body, 4096)
-	body, err := io.ReadAll(r.Body)
+func decodeStrictJSON(w http.ResponseWriter, r *http.Request, dst any) error {
+	body, err := readBoundedBody(w, r, maxRequestBodyBytes)
 	if err != nil {
-		return errors.New("failed to read request body")
+		return err
 	}
+	return decodeStrictJSONBytes(body, dst)
+}
+
+func decodeEmptyOrEmptyObjectBytes(body []byte) error {
 	trimmed := bytes.TrimSpace(body)
 	if len(trimmed) == 0 {
 		return nil
@@ -136,15 +269,23 @@ func decodeEmptyOrEmptyObject(w http.ResponseWriter, r *http.Request) error {
 	var obj map[string]json.RawMessage
 	dec := json.NewDecoder(bytes.NewReader(trimmed))
 	if err := dec.Decode(&obj); err != nil {
-		return errors.New("dispatch body must be empty or {}")
+		return errors.New("request body must be empty or {}")
 	}
 	if err := dec.Decode(&struct{}{}); err != io.EOF {
-		return errors.New("dispatch body must contain a single JSON object")
+		return errors.New("request body must contain a single JSON object")
 	}
 	if len(obj) != 0 {
-		return errors.New("dispatch body must not supply permits, decisions, timestamps, or unknown fields")
+		return errors.New("request body must not supply permits, decisions, timestamps, or unknown fields")
 	}
 	return nil
+}
+
+func decodeEmptyOrEmptyObject(w http.ResponseWriter, r *http.Request) error {
+	body, err := readBoundedBody(w, r, maxDispatchBodyBytes)
+	if err != nil {
+		return err
+	}
+	return decodeEmptyOrEmptyObjectBytes(body)
 }
 
 func (s *Server) requireAdmin(w http.ResponseWriter, r *http.Request) bool {
@@ -153,52 +294,203 @@ func (s *Server) requireAdmin(w http.ResponseWriter, r *http.Request) bool {
 		writeError(w, http.StatusUnauthorized, "MISSING_OR_INVALID_AUTH", "missing or malformed Authorization Bearer token")
 		return false
 	}
-	isAdmin, isAgent := s.store.VerifyAdmin(token)
+	isAdmin, isNonAdmin := s.store.VerifyAdmin(token)
 	if isAdmin {
 		return true
 	}
-	if isAgent {
-		writeError(w, http.StatusForbidden, "ADMIN_AUTHORITY_REQUIRED", "agents are prohibited from performing administrative actions")
+	if isNonAdmin {
+		writeError(w, http.StatusForbidden, "ADMIN_AUTHORITY_REQUIRED", "agents and user sessions are prohibited from performing administrative actions")
 		return false
 	}
 	writeError(w, http.StatusUnauthorized, "INVALID_ADMIN_CREDENTIAL", "invalid administrative bearer token")
 	return false
 }
 
-func (s *Server) requireAgent(w http.ResponseWriter, r *http.Request) (agentID string, rawToken string, ok bool) {
+func (s *Server) requireUserSession(w http.ResponseWriter, r *http.Request) (*auth.AuthenticatedSession, bool) {
+	token, ok := extractBearerToken(r)
+	if !ok {
+		writeError(w, http.StatusUnauthorized, "MISSING_OR_INVALID_AUTH", "missing or malformed Authorization Bearer session token")
+		return nil, false
+	}
+	// Strictly reject admin tokens and agent bearer tokens on human user endpoints.
+	if isAdmin, _ := s.store.VerifyAdmin(token); isAdmin {
+		writeError(w, http.StatusForbidden, "USER_SESSION_REQUIRED", "administrative token cannot be used as a user session")
+		return nil, false
+	}
+	if _, _, _, isAgent := s.store.AuthenticateAgentBearer(r.Context(), token); isAgent {
+		writeError(w, http.StatusForbidden, "USER_SESSION_REQUIRED", "agent credential cannot be used as a user session")
+		return nil, false
+	}
+	sess, err := s.webauthn.AuthenticateSession(r.Context(), token)
+	if err != nil {
+		switch {
+		case errors.Is(err, auth.ErrSessionExpired):
+			writeError(w, http.StatusUnauthorized, "SESSION_EXPIRED", "user session has expired")
+		case errors.Is(err, auth.ErrSessionRevoked):
+			writeError(w, http.StatusUnauthorized, "SESSION_REVOKED", "user session has been revoked")
+		case errors.Is(err, auth.ErrForbidden):
+			writeError(w, http.StatusForbidden, "USER_INACTIVE", "user account is not active")
+		default:
+			writeError(w, http.StatusUnauthorized, "INVALID_SESSION", "invalid or unrecognized user session bearer token")
+		}
+		return nil, false
+	}
+	return sess, true
+}
+
+func (s *Server) requireAgent(w http.ResponseWriter, r *http.Request, rawBody []byte) (agentID string, workerToken string, ok bool) {
+	sigAgentID := strings.TrimSpace(r.Header.Get(headerAgentID))
+	sigKeyID := strings.TrimSpace(r.Header.Get(headerKeyID))
+	sigTSRaw := strings.TrimSpace(r.Header.Get(headerTimestamp))
+	sigNonce := strings.TrimSpace(r.Header.Get(headerNonce))
+	sigValue := strings.TrimSpace(r.Header.Get(headerSignature))
+
+	anyEd25519 := sigAgentID != "" || sigKeyID != "" || sigTSRaw != "" || sigNonce != "" || sigValue != ""
+	if anyEd25519 {
+		if sigAgentID == "" || sigKeyID == "" || sigTSRaw == "" || sigNonce == "" || sigValue == "" {
+			writeBlockedError(w, http.StatusUnauthorized, "MISSING_OR_INVALID_AGENT_SIGNATURE", "all five X-Payguard-* Ed25519 signature headers are required")
+			return "", "", false
+		}
+		tsUnix, err := strconv.ParseInt(sigTSRaw, 10, 64)
+		if err != nil {
+			writeBlockedError(w, http.StatusUnauthorized, "MISSING_OR_INVALID_AGENT_SIGNATURE", "invalid X-Payguard-Timestamp integer")
+			return "", "", false
+		}
+		now := s.nowFn().UTC()
+		maxSkewSecs := int64(s.agentSigMaxSkew.Seconds())
+		if maxSkewSecs <= 0 {
+			maxSkewSecs = 60
+		}
+		diff := now.Unix() - tsUnix
+		if diff < 0 {
+			diff = -diff
+		}
+		if diff > maxSkewSecs {
+			writeBlockedError(w, http.StatusUnauthorized, "AGENT_REQUEST_TIMESTAMP_OUT_OF_WINDOW", "request timestamp is outside the allowed clock skew window")
+			return "", "", false
+		}
+		if !validNonceRe.MatchString(sigNonce) {
+			writeBlockedError(w, http.StatusUnauthorized, "INVALID_AGENT_NONCE", "nonce must match ^[A-Za-z0-9._:-]{8,128}$")
+			return "", "", false
+		}
+
+		agentIdent, keyRec, err := s.store.GetAgentAndKey(r.Context(), sigAgentID, sigKeyID)
+		if err != nil {
+			if errors.Is(err, auth.ErrAgentNotFound) || errors.Is(err, auth.ErrAgentKeyNotFound) {
+				writeBlockedError(w, http.StatusUnauthorized, "AGENT_AUTHENTICATION_FAILED", "unknown agent or signing key")
+				return "", "", false
+			}
+			writeBlockedError(w, http.StatusServiceUnavailable, "AUTH_STORE_UNAVAILABLE", "authentication store unavailable; failing closed")
+			return "", "", false
+		}
+		if agentIdent.Status != "ACTIVE" {
+			writeBlockedError(w, http.StatusUnauthorized, "AGENT_REVOKED", "agent is not active")
+			return "", "", false
+		}
+		if keyRec == nil || keyRec.Status != "ACTIVE" {
+			writeBlockedError(w, http.StatusUnauthorized, "AGENT_KEY_REVOKED", "agent signing key is revoked")
+			return "", "", false
+		}
+		if keyRec.ExpiresAt != nil && !now.Before(*keyRec.ExpiresAt) {
+			writeBlockedError(w, http.StatusUnauthorized, "AGENT_KEY_EXPIRED", "agent signing key has expired")
+			return "", "", false
+		}
+
+		payload := crypto.NewAgentHTTPSigPayload(
+			sigAgentID,
+			sigKeyID,
+			tsUnix,
+			sigNonce,
+			r.Method,
+			r.URL.RequestURI(),
+			r.Header.Get("Content-Type"),
+			rawBody,
+		)
+		if err := crypto.VerifyAgentHTTPRequest(ed25519.PublicKey(keyRec.PublicKeyBytes), payload, sigValue); err != nil {
+			writeBlockedError(w, http.StatusUnauthorized, "INVALID_AGENT_SIGNATURE", "Ed25519 request signature verification failed")
+			return "", "", false
+		}
+
+		consumed, err := s.store.ConsumeAgentNonce(r.Context(), auth.NonceRecord{
+			AgentID:          sigAgentID,
+			KeyID:            sigKeyID,
+			Nonce:            sigNonce,
+			HTTPMethod:       strings.ToUpper(r.Method),
+			RequestPath:      r.URL.RequestURI(),
+			BodySHA256:       sha256.Sum256(rawBody),
+			RequestTimestamp: time.Unix(tsUnix, 0).UTC(),
+			ExpiresAt:        now.Add(2*s.agentSigMaxSkew + 5*time.Minute),
+		})
+		if err != nil {
+			writeBlockedError(w, http.StatusServiceUnavailable, "AUTH_STORE_UNAVAILABLE", "failed to persist request nonce; failing closed")
+			return "", "", false
+		}
+		if !consumed {
+			writeBlockedError(w, http.StatusConflict, "AGENT_REQUEST_REPLAY_DETECTED", "signed request nonce has already been used")
+			return "", "", false
+		}
+
+		return sigAgentID, s.km.DeriveInternalWorkerAgentToken(sigAgentID), true
+	}
+
+	// No Ed25519 headers presented.
+	if s.km.Mode == crypto.ModeProduction {
+		writeBlockedError(w, http.StatusUnauthorized, "ED25519_SIGNATURE_REQUIRED", "production mode requires Ed25519 signed agent HTTP requests")
+		return "", "", false
+	}
+
 	token, hasToken := extractBearerToken(r)
 	if !hasToken {
 		writeBlockedError(w, http.StatusUnauthorized, "MISSING_OR_INVALID_AUTH", "missing or malformed Authorization Bearer token")
 		return "", "", false
 	}
-	id, isAdmin, authenticated := s.store.AuthenticateAgent(token)
-	if isAdmin {
-		writeBlockedError(w, http.StatusForbidden, "AGENT_CREDENTIAL_REQUIRED", "administrative token cannot submit agent payment requests")
+	agentIdent, isNonAgent, errCode, authenticated := s.store.AuthenticateAgentBearer(r.Context(), token)
+	if isNonAgent {
+		writeBlockedError(w, http.StatusForbidden, "AGENT_CREDENTIAL_REQUIRED", "non-agent token cannot submit agent payment requests")
 		return "", "", false
 	}
 	if !authenticated {
-		writeBlockedError(w, http.StatusUnauthorized, "AGENT_AUTHENTICATION_FAILED", "invalid or unregistered agent bearer token")
+		if errCode == "" {
+			errCode = "AGENT_AUTHENTICATION_FAILED"
+		}
+		writeBlockedError(w, http.StatusUnauthorized, errCode, "invalid or unregistered agent bearer token")
 		return "", "", false
 	}
-	return id, token, true
+	if agentIdent.RequireEd25519 {
+		writeBlockedError(w, http.StatusUnauthorized, "ED25519_SIGNATURE_REQUIRED", "this agent requires Ed25519 signed HTTP requests")
+		return "", "", false
+	}
+	return agentIdent.AgentID, token, true
 }
 
-func (s *Server) handleHealthz(w http.ResponseWriter, _ *http.Request) {
+func (s *Server) handleHealthz(w http.ResponseWriter, r *http.Request) {
+	dbStatus, dbErr := s.store.HealthCheck(r.Context())
+	if dbErr != nil || dbStatus == "unavailable" {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]any{
+			"gateway_status":  "degraded",
+			"gateway_pid":     os.Getpid(),
+			"database_status": "unavailable",
+			"error_code":      "DATABASE_UNAVAILABLE",
+		})
+		return
+	}
 	health, err := s.worker.Health()
 	if err != nil {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]any{
-			"gateway_status": "degraded",
-			"gateway_pid":    os.Getpid(),
-			"worker_status":  "unavailable",
-			"error_code":     "WORKER_UNAVAILABLE",
+			"gateway_status":  "degraded",
+			"gateway_pid":     os.Getpid(),
+			"database_status": dbStatus,
+			"worker_status":   "unavailable",
+			"error_code":      "WORKER_UNAVAILABLE",
 		})
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"gateway_status": "ok",
-		"gateway_pid":    os.Getpid(),
-		"worker_status":  health.Status,
-		"worker":         health,
+		"gateway_status":  "ok",
+		"gateway_pid":     os.Getpid(),
+		"database_status": dbStatus,
+		"worker_status":   health.Status,
+		"worker":          health,
 	})
 }
 
@@ -207,6 +499,9 @@ type registerAgentRequestDTO struct {
 	DisplayName           string          `json:"display_name"`
 	RequestedCapabilities []string        `json:"requested_capabilities"`
 	AP2PublicJWK          json.RawMessage `json:"ap2_public_jwk,omitempty"`
+	Ed25519PublicKey      string          `json:"ed25519_public_key,omitempty"`
+	Ed25519KeyID          string          `json:"ed25519_key_id,omitempty"`
+	RequireEd25519        *bool           `json:"require_ed25519,omitempty"`
 }
 
 func (s *Server) handleRegisterAgent(w http.ResponseWriter, r *http.Request) {
@@ -218,7 +513,7 @@ func (s *Server) handleRegisterAgent(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "INVALID_REQUEST", err.Error())
 		return
 	}
-	if err := s.store.ValidateNewAgent(req.AgentID, req.DisplayName, req.RequestedCapabilities); err != nil {
+	if err := s.store.ValidateNewAgent(r.Context(), req.AgentID, req.DisplayName, req.RequestedCapabilities); err != nil {
 		status := http.StatusBadRequest
 		code := "INVALID_AGENT_REGISTRATION"
 		if errors.Is(err, auth.ErrAgentAlreadyExists) {
@@ -226,6 +521,79 @@ func (s *Server) handleRegisterAgent(w http.ResponseWriter, r *http.Request) {
 			code = "AGENT_ALREADY_EXISTS"
 		}
 		writeError(w, status, code, err.Error())
+		return
+	}
+
+	if strings.TrimSpace(req.Ed25519PublicKey) != "" {
+		pubKey, err := crypto.DecodeEd25519PublicKey(req.Ed25519PublicKey)
+		if err != nil {
+			writeError(w, http.StatusBadRequest, "INVALID_PUBLIC_KEY", err.Error())
+			return
+		}
+		keyID := strings.TrimSpace(req.Ed25519KeyID)
+		if keyID != "" && !validKeyIDRe.MatchString(keyID) {
+			writeError(w, http.StatusBadRequest, "INVALID_KEY_ID", "ed25519_key_id must match ^[A-Za-z0-9._-]{3,64}$")
+			return
+		}
+		if keyID == "" {
+			keyID = req.AgentID + "-ed25519-v1"
+		}
+
+		requireEd25519 := true
+		if s.km.Mode != crypto.ModeProduction && req.RequireEd25519 != nil {
+			requireEd25519 = *req.RequireEd25519
+		}
+
+		workerToken := s.km.DeriveInternalWorkerAgentToken(req.AgentID)
+		if _, err := s.worker.RegisterAgent(req.AgentID, workerToken, req.AP2PublicJWK); err != nil {
+			if errors.Is(err, worker.ErrWorkerUnavailable) {
+				writeError(w, http.StatusServiceUnavailable, "WORKER_UNAVAILABLE", "rust authorization worker unavailable")
+				return
+			}
+			writeError(w, http.StatusBadGateway, "WORKER_REGISTRATION_FAILED", err.Error())
+			return
+		}
+
+		rec, keyRec, err := s.store.RegisterAgent(r.Context(), auth.RegisterAgentParams{
+			AgentID:               req.AgentID,
+			DisplayName:           strings.TrimSpace(req.DisplayName),
+			RequestedCapabilities: req.RequestedCapabilities,
+			TokenHash:             nil,
+			RequireEd25519:        requireEd25519,
+			AP2PublicJWK:          req.AP2PublicJWK,
+			InitialKeyID:          keyID,
+			InitialPublicKey:      pubKey,
+			RegisteredAt:          s.nowFn(),
+		})
+		if err != nil {
+			status := http.StatusConflict
+			code := "AGENT_ALREADY_EXISTS"
+			if errors.Is(err, auth.ErrAgentKeyAlreadyExists) {
+				code = "AGENT_KEY_ALREADY_EXISTS"
+			}
+			writeError(w, status, code, err.Error())
+			return
+		}
+
+		s.logger.Printf("agent registered (ed25519): agent_id=%s key_id=%s caps=%v", rec.AgentID, keyRec.KeyID, rec.RequestedCapabilities)
+		writeJSON(w, http.StatusCreated, map[string]any{
+			"agent_id":                      rec.AgentID,
+			"display_name":                  rec.DisplayName,
+			"requested_capabilities":        rec.RequestedCapabilities,
+			"registered_at":                 rec.RegisteredAt,
+			"auth_mode":                     "ED25519",
+			"require_ed25519":               rec.RequireEd25519,
+			"key_id":                        keyRec.KeyID,
+			"key_version":                   keyRec.KeyVersion,
+			"public_key_fingerprint_sha256": hex.EncodeToString(keyRec.PublicKeyFingerprint[:]),
+			"capability_status":             "NONE_GRANTED_YET",
+		})
+		return
+	}
+
+	// No Ed25519 public key supplied.
+	if s.km.Mode == crypto.ModeProduction {
+		writeError(w, http.StatusBadRequest, "ED25519_PUBLIC_KEY_REQUIRED", "production mode requires ed25519_public_key when registering an agent")
 		return
 	}
 
@@ -244,28 +612,186 @@ func (s *Server) handleRegisterAgent(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	record := &auth.AgentRecord{
+	rec, _, err := s.store.RegisterAgent(r.Context(), auth.RegisterAgentParams{
 		AgentID:               req.AgentID,
 		DisplayName:           strings.TrimSpace(req.DisplayName),
 		RequestedCapabilities: req.RequestedCapabilities,
-		TokenHash:             tokenHash,
+		TokenHash:             &tokenHash,
+		RequireEd25519:        false,
+		AP2PublicJWK:          req.AP2PublicJWK,
 		RegisteredAt:          s.nowFn(),
-	}
-	if err := s.store.CommitAgent(record); err != nil {
+	})
+	if err != nil {
 		writeError(w, http.StatusConflict, "AGENT_ALREADY_EXISTS", err.Error())
 		return
 	}
 
-	s.logger.Printf("agent registered: agent_id=%s caps=%v", record.AgentID, record.RequestedCapabilities)
+	s.logger.Printf("agent registered (dev bearer): agent_id=%s caps=%v", rec.AgentID, rec.RequestedCapabilities)
 
 	writeJSON(w, http.StatusCreated, map[string]any{
-		"agent_id":               record.AgentID,
-		"display_name":           record.DisplayName,
-		"requested_capabilities": record.RequestedCapabilities,
-		"registered_at":          record.RegisteredAt,
+		"agent_id":               rec.AgentID,
+		"display_name":           rec.DisplayName,
+		"requested_capabilities": rec.RequestedCapabilities,
+		"registered_at":          rec.RegisteredAt,
 		"agent_credential":       rawToken,
 		"credential_note":        "Returned once. PAYGUARD stores only its SHA-256 hash in the gateway and an HMAC tag in Rust.",
 		"capability_status":      "NONE_GRANTED_YET",
+	})
+}
+
+type addAgentKeyRequestDTO struct {
+	KeyID            string `json:"key_id"`
+	Ed25519PublicKey string `json:"ed25519_public_key"`
+}
+
+func (s *Server) handleAddAgentKey(w http.ResponseWriter, r *http.Request) {
+	if !s.requireAdmin(w, r) {
+		return
+	}
+	agentID := r.PathValue("agent_id")
+	var req addAgentKeyRequestDTO
+	if err := decodeStrictJSON(w, r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "INVALID_REQUEST", err.Error())
+		return
+	}
+	keyID := strings.TrimSpace(req.KeyID)
+	if !validKeyIDRe.MatchString(keyID) {
+		writeError(w, http.StatusBadRequest, "INVALID_KEY_ID", "key_id must match ^[A-Za-z0-9._-]{3,64}$")
+		return
+	}
+	pubKey, err := crypto.DecodeEd25519PublicKey(req.Ed25519PublicKey)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "INVALID_PUBLIC_KEY", err.Error())
+		return
+	}
+	// Ensure the worker knows this agent under its internal Ed25519 binding token.
+	workerToken := s.km.DeriveInternalWorkerAgentToken(agentID)
+	if _, err := s.worker.RegisterAgent(agentID, workerToken, nil); err != nil && !errors.Is(err, worker.ErrWorkerUnavailable) {
+		writeError(w, http.StatusBadGateway, "WORKER_REGISTRATION_FAILED", err.Error())
+		return
+	}
+	keyRec, err := s.store.AddAgentKey(r.Context(), agentID, keyID, pubKey, s.nowFn())
+	if err != nil {
+		switch {
+		case errors.Is(err, auth.ErrAgentNotFound):
+			writeError(w, http.StatusNotFound, "AGENT_NOT_FOUND", err.Error())
+		case errors.Is(err, auth.ErrAgentKeyAlreadyExists):
+			writeError(w, http.StatusConflict, "AGENT_KEY_ALREADY_EXISTS", err.Error())
+		default:
+			writeError(w, http.StatusInternalServerError, "KEY_REGISTRATION_FAILED", err.Error())
+		}
+		return
+	}
+	s.logger.Printf("agent key added: agent_id=%s key_id=%s version=%d", agentID, keyRec.KeyID, keyRec.KeyVersion)
+	writeJSON(w, http.StatusCreated, map[string]any{
+		"agent_id":                      keyRec.AgentID,
+		"key_id":                        keyRec.KeyID,
+		"key_version":                   keyRec.KeyVersion,
+		"algorithm":                     keyRec.Algorithm,
+		"status":                        keyRec.Status,
+		"public_key_fingerprint_sha256": hex.EncodeToString(keyRec.PublicKeyFingerprint[:]),
+		"created_at":                    keyRec.CreatedAt,
+	})
+}
+
+type rotateAgentKeyRequestDTO struct {
+	OldKeyID            string `json:"old_key_id"`
+	NewKeyID            string `json:"new_key_id"`
+	NewEd25519PublicKey string `json:"new_ed25519_public_key"`
+}
+
+func (s *Server) handleRotateAgentKey(w http.ResponseWriter, r *http.Request) {
+	if !s.requireAdmin(w, r) {
+		return
+	}
+	agentID := r.PathValue("agent_id")
+	var req rotateAgentKeyRequestDTO
+	if err := decodeStrictJSON(w, r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "INVALID_REQUEST", err.Error())
+		return
+	}
+	oldKeyID := strings.TrimSpace(req.OldKeyID)
+	newKeyID := strings.TrimSpace(req.NewKeyID)
+	if !validKeyIDRe.MatchString(oldKeyID) || !validKeyIDRe.MatchString(newKeyID) {
+		writeError(w, http.StatusBadRequest, "INVALID_KEY_ID", "old_key_id and new_key_id must match ^[A-Za-z0-9._-]{3,64}$")
+		return
+	}
+	newPub, err := crypto.DecodeEd25519PublicKey(req.NewEd25519PublicKey)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "INVALID_PUBLIC_KEY", err.Error())
+		return
+	}
+	keyRec, err := s.store.RotateAgentKey(r.Context(), agentID, oldKeyID, newKeyID, newPub, s.nowFn())
+	if err != nil {
+		switch {
+		case errors.Is(err, auth.ErrAgentNotFound):
+			writeError(w, http.StatusNotFound, "AGENT_NOT_FOUND", err.Error())
+		case errors.Is(err, auth.ErrAgentKeyNotFound):
+			writeError(w, http.StatusNotFound, "AGENT_KEY_NOT_FOUND", err.Error())
+		case errors.Is(err, auth.ErrAgentKeyRevoked):
+			writeError(w, http.StatusConflict, "AGENT_KEY_REVOKED", err.Error())
+		case errors.Is(err, auth.ErrAgentKeyAlreadyExists):
+			writeError(w, http.StatusConflict, "AGENT_KEY_ALREADY_EXISTS", err.Error())
+		default:
+			writeError(w, http.StatusInternalServerError, "KEY_ROTATION_FAILED", err.Error())
+		}
+		return
+	}
+	s.logger.Printf("agent key rotated: agent_id=%s old_key_id=%s new_key_id=%s version=%d", agentID, oldKeyID, keyRec.KeyID, keyRec.KeyVersion)
+	writeJSON(w, http.StatusOK, map[string]any{
+		"agent_id":                      keyRec.AgentID,
+		"old_key_id":                    oldKeyID,
+		"key_id":                        keyRec.KeyID,
+		"key_version":                   keyRec.KeyVersion,
+		"algorithm":                     keyRec.Algorithm,
+		"status":                        keyRec.Status,
+		"public_key_fingerprint_sha256": hex.EncodeToString(keyRec.PublicKeyFingerprint[:]),
+		"created_at":                    keyRec.CreatedAt,
+	})
+}
+
+type revokeAgentKeyRequestDTO struct {
+	Reason string `json:"reason,omitempty"`
+}
+
+func (s *Server) handleRevokeAgentKey(w http.ResponseWriter, r *http.Request) {
+	if !s.requireAdmin(w, r) {
+		return
+	}
+	agentID := r.PathValue("agent_id")
+	keyID := r.PathValue("key_id")
+	body, err := readBoundedBody(w, r, maxDispatchBodyBytes)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "INVALID_REQUEST", err.Error())
+		return
+	}
+	var req revokeAgentKeyRequestDTO
+	if len(bytes.TrimSpace(body)) > 0 {
+		if err := decodeStrictJSONBytes(body, &req); err != nil {
+			writeError(w, http.StatusBadRequest, "INVALID_REQUEST", err.Error())
+			return
+		}
+	}
+	keyRec, err := s.store.RevokeAgentKey(r.Context(), agentID, keyID, req.Reason, s.nowFn())
+	if err != nil {
+		switch {
+		case errors.Is(err, auth.ErrAgentNotFound):
+			writeError(w, http.StatusNotFound, "AGENT_NOT_FOUND", err.Error())
+		case errors.Is(err, auth.ErrAgentKeyNotFound):
+			writeError(w, http.StatusNotFound, "AGENT_KEY_NOT_FOUND", err.Error())
+		default:
+			writeError(w, http.StatusInternalServerError, "KEY_REVOCATION_FAILED", err.Error())
+		}
+		return
+	}
+	s.logger.Printf("agent key revoked: agent_id=%s key_id=%s", agentID, keyRec.KeyID)
+	writeJSON(w, http.StatusOK, map[string]any{
+		"agent_id":      keyRec.AgentID,
+		"key_id":        keyRec.KeyID,
+		"key_version":   keyRec.KeyVersion,
+		"status":        keyRec.Status,
+		"revoked_at":    keyRec.RevokedAt,
+		"revoke_reason": keyRec.RevokeReason,
 	})
 }
 
@@ -397,13 +923,19 @@ type authorizePaymentResponseDTO struct {
 }
 
 func (s *Server) handleAuthorizePayment(w http.ResponseWriter, r *http.Request) {
-	authAgentID, rawToken, ok := s.requireAgent(w, r)
+	rawBody, err := readBoundedBody(w, r, maxRequestBodyBytes)
+	if err != nil {
+		writeBlockedError(w, http.StatusBadRequest, "INVALID_OR_FORBIDDEN_REQUEST", err.Error())
+		return
+	}
+
+	authAgentID, workerToken, ok := s.requireAgent(w, r, rawBody)
 	if !ok {
 		return
 	}
 
 	var req authorizePaymentRequestDTO
-	if err := decodeStrictJSON(w, r, &req); err != nil {
+	if err := decodeStrictJSONBytes(rawBody, &req); err != nil {
 		writeBlockedError(w, http.StatusBadRequest, "INVALID_OR_FORBIDDEN_REQUEST", err.Error())
 		return
 	}
@@ -441,7 +973,7 @@ func (s *Server) handleAuthorizePayment(w http.ResponseWriter, r *http.Request) 
 		AP2Bundle:              req.AP2Bundle,
 	}
 
-	rustResp, err := s.worker.Authorize(authAgentID, rawToken, rustReq)
+	rustResp, err := s.worker.Authorize(authAgentID, workerToken, rustReq)
 	if err != nil {
 		s.logger.Printf("worker authorize error: tx_id=%s agent_id=%s err=%v", req.TxID, authAgentID, err)
 		writeBlockedError(w, http.StatusServiceUnavailable, "WORKER_UNAVAILABLE", "rust authorization worker unavailable; failing closed")
@@ -494,7 +1026,13 @@ func (s *Server) handleAuthorizePayment(w http.ResponseWriter, r *http.Request) 
 }
 
 func (s *Server) handleDispatchPayment(w http.ResponseWriter, r *http.Request) {
-	authAgentID, rawToken, ok := s.requireAgent(w, r)
+	rawBody, err := readBoundedBody(w, r, maxDispatchBodyBytes)
+	if err != nil {
+		writeBlockedError(w, http.StatusBadRequest, "FORBIDDEN_OR_UNKNOWN_FIELD", err.Error())
+		return
+	}
+
+	authAgentID, workerToken, ok := s.requireAgent(w, r, rawBody)
 	if !ok {
 		return
 	}
@@ -503,7 +1041,7 @@ func (s *Server) handleDispatchPayment(w http.ResponseWriter, r *http.Request) {
 		writeBlockedError(w, http.StatusBadRequest, "INVALID_TX_ID", "tx_id is required")
 		return
 	}
-	if err := decodeEmptyOrEmptyObject(w, r); err != nil {
+	if err := decodeEmptyOrEmptyObjectBytes(rawBody); err != nil {
 		writeBlockedError(w, http.StatusBadRequest, "FORBIDDEN_OR_UNKNOWN_FIELD", err.Error())
 		return
 	}
@@ -519,7 +1057,7 @@ func (s *Server) handleDispatchPayment(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	dispatchResp, err := s.worker.Dispatch(authAgentID, rawToken, txID)
+	dispatchResp, err := s.worker.Dispatch(authAgentID, workerToken, txID)
 	if err != nil {
 		s.logger.Printf("worker dispatch error: tx_id=%s agent_id=%s err=%v", txID, authAgentID, err)
 		writeBlockedError(w, http.StatusServiceUnavailable, "WORKER_UNAVAILABLE", "rust authorization worker unavailable; no provider dispatch attempted")
@@ -528,4 +1066,238 @@ func (s *Server) handleDispatchPayment(w http.ResponseWriter, r *http.Request) {
 
 	s.logger.Printf("dispatch result: tx_id=%s agent_id=%s outcome=%s provider_calls=%d", txID, authAgentID, dispatchResp.Outcome, dispatchResp.ProviderCallsReceived)
 	writeJSON(w, http.StatusOK, dispatchResp)
+}
+
+// ── WebAuthn / Passkey & Cookie-less Bearer Session Endpoints ────────────────────────
+
+type webauthnRegisterBeginDTO struct {
+	Username    string `json:"username"`
+	DisplayName string `json:"display_name"`
+}
+
+func (s *Server) handleWebAuthnRegisterBegin(w http.ResponseWriter, r *http.Request) {
+	var req webauthnRegisterBeginDTO
+	if err := decodeStrictJSON(w, r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "INVALID_REQUEST", err.Error())
+		return
+	}
+	res, err := s.webauthn.BeginRegistration(r.Context(), req.Username, req.DisplayName)
+	if err != nil {
+		switch {
+		case errors.Is(err, pgwebauthn.ErrInvalidUsername), errors.Is(err, pgwebauthn.ErrInvalidDisplayName):
+			writeError(w, http.StatusBadRequest, "INVALID_USER_INPUT", err.Error())
+		case errors.Is(err, auth.ErrForbidden):
+			writeError(w, http.StatusForbidden, "USER_INACTIVE", "user account is not active")
+		default:
+			writeError(w, http.StatusInternalServerError, "WEBAUTHN_BEGIN_FAILED", "failed to start passkey registration")
+		}
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
+}
+
+type webauthnFinishDTO struct {
+	ChallengeID string          `json:"challenge_id"`
+	Credential  json.RawMessage `json:"credential"`
+}
+
+func (s *Server) writeWebAuthnFinishError(w http.ResponseWriter, err error) {
+	switch {
+	case errors.Is(err, pgwebauthn.ErrInvalidChallengeID):
+		writeError(w, http.StatusBadRequest, "INVALID_CHALLENGE_ID", err.Error())
+	case errors.Is(err, auth.ErrChallengeNotFound):
+		writeError(w, http.StatusNotFound, "CHALLENGE_NOT_FOUND", "webauthn challenge not found")
+	case errors.Is(err, auth.ErrChallengeConsumed):
+		writeError(w, http.StatusConflict, "CHALLENGE_ALREADY_CONSUMED", "webauthn challenge has already been consumed")
+	case errors.Is(err, auth.ErrChallengeExpired):
+		writeError(w, http.StatusUnauthorized, "CHALLENGE_EXPIRED", "webauthn challenge has expired")
+	case errors.Is(err, pgwebauthn.ErrRelyingPartyMismatch):
+		writeError(w, http.StatusUnauthorized, "RP_ID_MISMATCH", err.Error())
+	case errors.Is(err, pgwebauthn.ErrAuthenticatorCloneDetected):
+		writeError(w, http.StatusUnauthorized, "AUTHENTICATOR_CLONE_WARNING", err.Error())
+	case errors.Is(err, auth.ErrCredentialNotFound), errors.Is(err, auth.ErrCredentialRevoked):
+		writeError(w, http.StatusUnauthorized, "CREDENTIAL_UNAVAILABLE", "passkey credential is unavailable or revoked")
+	case errors.Is(err, auth.ErrConflict):
+		writeError(w, http.StatusConflict, "CREDENTIAL_ALREADY_REGISTERED", "credential is already registered")
+	case errors.Is(err, auth.ErrForbidden):
+		writeError(w, http.StatusForbidden, "USER_INACTIVE", "user account is not active")
+	default:
+		writeError(w, http.StatusUnauthorized, "WEBAUTHN_VERIFICATION_FAILED", err.Error())
+	}
+}
+
+func (s *Server) handleWebAuthnRegisterFinish(w http.ResponseWriter, r *http.Request) {
+	var req webauthnFinishDTO
+	if err := decodeStrictJSON(w, r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "INVALID_REQUEST", err.Error())
+		return
+	}
+	res, err := s.webauthn.FinishRegistration(r.Context(), req.ChallengeID, req.Credential)
+	if err != nil {
+		s.writeWebAuthnFinishError(w, err)
+		return
+	}
+	s.logger.Printf("webauthn passkey registered: user_id=%s credential_id=%s session_id=%s", res.User.ID, res.CredentialID, res.Session.SessionID)
+	writeJSON(w, http.StatusCreated, map[string]any{
+		"user":          res.User,
+		"credential_id": res.CredentialID,
+		"session":       res.Session,
+		"session_token": res.SessionToken,
+		"auth_scheme":   "Bearer",
+	})
+}
+
+type webauthnLoginBeginDTO struct {
+	Username string `json:"username"`
+}
+
+func (s *Server) handleWebAuthnLoginBegin(w http.ResponseWriter, r *http.Request) {
+	var req webauthnLoginBeginDTO
+	if err := decodeStrictJSON(w, r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "INVALID_REQUEST", err.Error())
+		return
+	}
+	res, err := s.webauthn.BeginAuthentication(r.Context(), req.Username)
+	if err != nil {
+		switch {
+		case errors.Is(err, pgwebauthn.ErrInvalidUsername):
+			writeError(w, http.StatusBadRequest, "INVALID_USER_INPUT", err.Error())
+		case errors.Is(err, auth.ErrUserNotFound), errors.Is(err, auth.ErrCredentialNotFound):
+			writeError(w, http.StatusUnauthorized, "AUTHENTICATION_FAILED", "no active passkey found for user")
+		case errors.Is(err, auth.ErrForbidden):
+			writeError(w, http.StatusForbidden, "USER_INACTIVE", "user account is not active")
+		default:
+			writeError(w, http.StatusInternalServerError, "WEBAUTHN_BEGIN_FAILED", "failed to start passkey authentication")
+		}
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
+}
+
+func (s *Server) handleWebAuthnLoginFinish(w http.ResponseWriter, r *http.Request) {
+	var req webauthnFinishDTO
+	if err := decodeStrictJSON(w, r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "INVALID_REQUEST", err.Error())
+		return
+	}
+	res, err := s.webauthn.FinishAuthentication(r.Context(), req.ChallengeID, req.Credential)
+	if err != nil {
+		s.writeWebAuthnFinishError(w, err)
+		return
+	}
+	s.logger.Printf("webauthn passkey login: user_id=%s credential_id=%s session_id=%s", res.User.ID, res.CredentialID, res.Session.SessionID)
+	writeJSON(w, http.StatusOK, map[string]any{
+		"user":          res.User,
+		"credential_id": res.CredentialID,
+		"session":       res.Session,
+		"session_token": res.SessionToken,
+		"auth_scheme":   "Bearer",
+	})
+}
+
+func (s *Server) handleGetSession(w http.ResponseWriter, r *http.Request) {
+	sess, ok := s.requireUserSession(w, r)
+	if !ok {
+		return
+	}
+	writeJSON(w, http.StatusOK, sess.Session)
+}
+
+func (s *Server) handleRotateSession(w http.ResponseWriter, r *http.Request) {
+	sess, ok := s.requireUserSession(w, r)
+	if !ok {
+		return
+	}
+	if err := decodeEmptyOrEmptyObject(w, r); err != nil {
+		writeError(w, http.StatusBadRequest, "INVALID_REQUEST", err.Error())
+		return
+	}
+	newView, newToken, err := s.webauthn.RotateSession(r.Context(), &sess.Session)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "SESSION_ROTATION_FAILED", "failed to rotate session")
+		return
+	}
+	s.logger.Printf("user session rotated: user_id=%s old_session_id=%s new_session_id=%s", sess.User.ID, sess.Session.SessionID, newView.SessionID)
+	writeJSON(w, http.StatusOK, map[string]any{
+		"session":       newView,
+		"session_token": newToken,
+		"auth_scheme":   "Bearer",
+	})
+}
+
+func (s *Server) handleLogoutSession(w http.ResponseWriter, r *http.Request) {
+	sess, ok := s.requireUserSession(w, r)
+	if !ok {
+		return
+	}
+	if err := decodeEmptyOrEmptyObject(w, r); err != nil {
+		writeError(w, http.StatusBadRequest, "INVALID_REQUEST", err.Error())
+		return
+	}
+	if err := s.webauthn.RevokeSession(r.Context(), sess.Session.SessionID, sess.User.ID, "logout"); err != nil {
+		writeError(w, http.StatusInternalServerError, "SESSION_REVOCATION_FAILED", "failed to revoke session")
+		return
+	}
+	s.logger.Printf("user session revoked: user_id=%s session_id=%s", sess.User.ID, sess.Session.SessionID)
+	writeJSON(w, http.StatusOK, map[string]any{
+		"revoked":    true,
+		"session_id": sess.Session.SessionID,
+	})
+}
+
+func (s *Server) handleListWebAuthnCredentials(w http.ResponseWriter, r *http.Request) {
+	sess, ok := s.requireUserSession(w, r)
+	if !ok {
+		return
+	}
+	creds, err := s.webauthn.ListCredentials(r.Context(), sess.User.ID)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "CREDENTIAL_LIST_FAILED", "failed to list credentials")
+		return
+	}
+	if creds == nil {
+		creds = []auth.WebAuthnCredentialRecord{}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"credentials": creds,
+	})
+}
+
+type revokeCredentialDTO struct {
+	Reason string `json:"reason,omitempty"`
+}
+
+func (s *Server) handleRevokeWebAuthnCredential(w http.ResponseWriter, r *http.Request) {
+	sess, ok := s.requireUserSession(w, r)
+	if !ok {
+		return
+	}
+	credID := strings.TrimSpace(r.PathValue("credential_id"))
+	if credID == "" {
+		writeError(w, http.StatusBadRequest, "INVALID_CREDENTIAL_ID", "credential_id is required")
+		return
+	}
+	body, err := readBoundedBody(w, r, maxDispatchBodyBytes)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "INVALID_REQUEST", err.Error())
+		return
+	}
+	var req revokeCredentialDTO
+	if len(bytes.TrimSpace(body)) > 0 {
+		if err := decodeStrictJSONBytes(body, &req); err != nil {
+			writeError(w, http.StatusBadRequest, "INVALID_REQUEST", err.Error())
+			return
+		}
+	}
+	revoked, err := s.webauthn.RevokeCredential(r.Context(), sess.User.ID, credID, req.Reason)
+	if err != nil {
+		if errors.Is(err, auth.ErrCredentialNotFound) {
+			writeError(w, http.StatusNotFound, "CREDENTIAL_NOT_FOUND", "passkey credential not found")
+			return
+		}
+		writeError(w, http.StatusInternalServerError, "CREDENTIAL_REVOCATION_FAILED", "failed to revoke credential")
+		return
+	}
+	s.logger.Printf("webauthn credential revoked: user_id=%s credential_id=%s", sess.User.ID, revoked.ID)
+	writeJSON(w, http.StatusOK, revoked)
 }

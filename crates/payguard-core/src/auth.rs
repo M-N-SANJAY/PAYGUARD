@@ -10,6 +10,8 @@ use serde::{Deserialize, Serialize};
 use sha2::Sha256;
 use subtle::ConstantTimeEq;
 
+use crate::canonical::{canonical_bytes, CanonicalApprovalPayloadV1, CANONICAL_APPROVAL_V1};
+use crate::crypto::{KeyPurpose, KeyRing, VersionedSecretKey};
 use crate::domain::ReasonCode;
 use crate::money::Currency;
 
@@ -42,6 +44,7 @@ pub struct HumanUserCredential {
 #[derive(Debug, Clone)]
 pub struct AgentRecord {
     pub agent_id: String,
+    token_hmac_key_id: String,
     token_hmac_hex: String,
     pub ap2_public_jwk: Option<serde_json::Value>,
 }
@@ -49,16 +52,31 @@ pub struct AgentRecord {
 /// Registry holding registered agents and constant-time credential verification.
 #[derive(Debug, Clone)]
 pub struct AgentRegistry {
-    auth_key: [u8; 32],
+    auth_keyring: KeyRing,
     agents: BTreeMap<String, AgentRecord>,
 }
 
 impl AgentRegistry {
+    /// Deterministic test/fixture constructor wrapping a single 32-byte key.
     pub fn new(auth_key: [u8; 32]) -> Self {
+        let key = VersionedSecretKey::new("test-agent-auth-v1", 1, auth_key)
+            .expect("static test key_id and version are valid");
         Self {
-            auth_key,
+            auth_keyring: KeyRing::from_single_key(KeyPurpose::AgentAuthHmac, key),
             agents: BTreeMap::new(),
         }
+    }
+
+    /// Runtime constructor using a versioned CSPRNG/env-loaded `KeyRing`.
+    pub fn new_with_keyring(auth_keyring: KeyRing) -> Self {
+        Self {
+            auth_keyring,
+            agents: BTreeMap::new(),
+        }
+    }
+
+    pub fn active_key_id(&self) -> &str {
+        &self.auth_keyring.active().key_id
     }
 
     pub fn register_agent(
@@ -68,11 +86,13 @@ impl AgentRegistry {
         ap2_public_jwk: Option<serde_json::Value>,
     ) {
         let id = agent_id.into();
-        let tag = compute_hmac_hex(&self.auth_key, &format!("agent:{id}:{secret_token}"));
+        let msg = format!("agent:{id}:{secret_token}");
+        let (key_id, _ver, tag) = self.auth_keyring.sign_hmac_hex(msg.as_bytes());
         self.agents.insert(
             id.clone(),
             AgentRecord {
                 agent_id: id,
+                token_hmac_key_id: key_id,
                 token_hmac_hex: tag,
                 ap2_public_jwk,
             },
@@ -81,14 +101,11 @@ impl AgentRegistry {
 
     pub fn authenticate(&self, cred: &AgentCredential) -> Option<&AgentRecord> {
         let record = self.agents.get(&cred.presenting_id)?;
-        let presented_tag = compute_hmac_hex(
-            &self.auth_key,
-            &format!("agent:{}:{}", cred.presenting_id, cred.secret_token),
-        );
-        if bool::from(
-            presented_tag
-                .as_bytes()
-                .ct_eq(record.token_hmac_hex.as_bytes()),
+        let msg = format!("agent:{}:{}", cred.presenting_id, cred.secret_token);
+        if self.auth_keyring.verify_hmac_hex(
+            &record.token_hmac_key_id,
+            msg.as_bytes(),
+            &record.token_hmac_hex,
         ) {
             Some(record)
         } else {
@@ -115,6 +132,8 @@ pub struct UserApprovalRecord {
     pub issued_at_unix_ts: i64,
     pub expires_at_unix_ts: i64,
     pub consumed: bool,
+    #[serde(default)]
+    pub signing_key_id: String,
     pub hmac_tag_hex: String,
 }
 
@@ -136,27 +155,48 @@ pub struct ApprovalBindingParams {
 /// Registry issuing, validating, and consuming single-use human user approvals.
 #[derive(Debug, Clone)]
 pub struct ApprovalRegistry {
-    signing_key: [u8; 32],
-    human_user_id: String,
-    human_token_hmac_hex: String,
+    approval_keyring: KeyRing,
+    human_user_id: Option<String>,
+    human_token_key_id: Option<String>,
+    human_token_hmac_hex: Option<String>,
     approvals: BTreeMap<String, UserApprovalRecord>,
 }
 
 impl ApprovalRegistry {
+    /// Deterministic test/fixture constructor with one configured human test user.
     pub fn new(
         signing_key: [u8; 32],
         human_user_id: impl Into<String>,
         human_secret_token: &str,
     ) -> Self {
+        let key = VersionedSecretKey::new("test-approval-v1", 1, signing_key)
+            .expect("static test key_id and version are valid");
+        let approval_keyring = KeyRing::from_single_key(KeyPurpose::ApprovalSigningHmac, key);
         let uid = human_user_id.into();
-        let human_token_hmac_hex =
-            compute_hmac_hex(&signing_key, &format!("human:{uid}:{human_secret_token}"));
+        let msg = format!("human:{uid}:{human_secret_token}");
+        let (key_id, _ver, tag) = approval_keyring.sign_hmac_hex(msg.as_bytes());
         Self {
-            signing_key,
-            human_user_id: uid,
-            human_token_hmac_hex,
+            approval_keyring,
+            human_user_id: Some(uid),
+            human_token_key_id: Some(key_id),
+            human_token_hmac_hex: Some(tag),
             approvals: BTreeMap::new(),
         }
+    }
+
+    /// Runtime constructor using a versioned CSPRNG/env-loaded `KeyRing` and NO hardcoded human secret.
+    pub fn new_runtime(approval_keyring: KeyRing) -> Self {
+        Self {
+            approval_keyring,
+            human_user_id: None,
+            human_token_key_id: None,
+            human_token_hmac_hex: None,
+            approvals: BTreeMap::new(),
+        }
+    }
+
+    pub fn active_key_id(&self) -> &str {
+        &self.approval_keyring.active().key_id
     }
 
     /// Authenticate that the caller is the authorized human user (never an AI agent).
@@ -164,18 +204,21 @@ impl ApprovalRegistry {
         if cred.role != PrincipalRole::HumanUser {
             return Err(ReasonCode::UnauthorizedApprover);
         }
-        if cred.user_id != self.human_user_id {
+        let (Some(expected_uid), Some(key_id), Some(expected_tag)) = (
+            self.human_user_id.as_deref(),
+            self.human_token_key_id.as_deref(),
+            self.human_token_hmac_hex.as_deref(),
+        ) else {
+            return Err(ReasonCode::UnauthorizedApprover);
+        };
+        if cred.user_id != expected_uid {
             return Err(ReasonCode::UnauthorizedApprover);
         }
-        let presented = compute_hmac_hex(
-            &self.signing_key,
-            &format!("human:{}:{}", cred.user_id, cred.secret_token),
-        );
-        if bool::from(
-            presented
-                .as_bytes()
-                .ct_eq(self.human_token_hmac_hex.as_bytes()),
-        ) {
+        let msg = format!("human:{}:{}", cred.user_id, cred.secret_token);
+        if self
+            .approval_keyring
+            .verify_hmac_hex(key_id, msg.as_bytes(), expected_tag)
+        {
             Ok(())
         } else {
             Err(ReasonCode::UnauthorizedApprover)
@@ -190,8 +233,9 @@ impl ApprovalRegistry {
     ) -> Result<String, ReasonCode> {
         self.verify_human_approver(approver)?;
 
-        let canonical = canonical_approval_payload(&params);
-        let hmac_tag_hex = compute_hmac_hex(&self.signing_key, &canonical);
+        let active_key_id = self.approval_keyring.active().key_id.clone();
+        let canonical = canonical_approval_bytes(&params, &active_key_id)?;
+        let (signing_key_id, _ver, hmac_tag_hex) = self.approval_keyring.sign_hmac_hex(&canonical);
         let token_id = params.approval_token_id.clone();
 
         self.approvals.insert(
@@ -208,6 +252,7 @@ impl ApprovalRegistry {
                 issued_at_unix_ts: params.issued_at_unix_ts,
                 expires_at_unix_ts: params.expires_at_unix_ts,
                 consumed: false,
+                signing_key_id,
                 hmac_tag_hex,
             },
         );
@@ -245,12 +290,11 @@ impl ApprovalRegistry {
             issued_at_unix_ts: record.issued_at_unix_ts,
             expires_at_unix_ts: record.expires_at_unix_ts,
         };
-        let expected_tag =
-            compute_hmac_hex(&self.signing_key, &canonical_approval_payload(&params));
-        if !bool::from(
-            expected_tag
-                .as_bytes()
-                .ct_eq(record.hmac_tag_hex.as_bytes()),
+        let canonical = canonical_approval_bytes(&params, &record.signing_key_id)?;
+        if !self.approval_keyring.verify_hmac_hex(
+            &record.signing_key_id,
+            &canonical,
+            &record.hmac_tag_hex,
         ) {
             return Err(ReasonCode::ApprovalBindingMismatch);
         }
@@ -294,20 +338,26 @@ impl ApprovalRegistry {
     }
 }
 
-fn canonical_approval_payload(p: &ApprovalBindingParams) -> String {
-    format!(
-        "approval|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}",
-        p.approval_token_id,
-        p.mission_id,
-        p.tx_id,
-        p.checkout_hash,
-        p.merchant_id,
-        p.payee_id,
-        p.amount_paise,
-        p.currency.as_str(),
-        p.issued_at_unix_ts,
-        p.expires_at_unix_ts,
-    )
+/// Produce unambiguous, versioned canonical JSON bytes for a human approval binding.
+pub fn canonical_approval_bytes(
+    p: &ApprovalBindingParams,
+    signing_key_id: &str,
+) -> Result<Vec<u8>, ReasonCode> {
+    let payload = CanonicalApprovalPayloadV1 {
+        schema_version: CANONICAL_APPROVAL_V1,
+        approval_token_id: &p.approval_token_id,
+        signing_key_id,
+        mission_id: &p.mission_id,
+        tx_id: &p.tx_id,
+        checkout_hash: &p.checkout_hash,
+        merchant_id: &p.merchant_id,
+        payee_id: &p.payee_id,
+        amount_paise: p.amount_paise,
+        currency: p.currency.as_str(),
+        issued_at_unix_ts: p.issued_at_unix_ts,
+        expires_at_unix_ts: p.expires_at_unix_ts,
+    };
+    canonical_bytes(&payload).map_err(|_| ReasonCode::ApprovalBindingMismatch)
 }
 
 /// Compute lowercase hex HMAC-SHA256 tag.

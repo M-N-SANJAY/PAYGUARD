@@ -315,3 +315,100 @@ fn worker_rejects_malformed_and_preserves_state_and_dispatch_lifecycle() {
         instance_id
     );
 }
+
+#[test]
+fn worker_fails_closed_in_production_without_valid_keys_and_rejects_fixture_keys() {
+    let bin = env!("CARGO_BIN_EXE_payguard");
+    let root = workspace_root();
+
+    // 1. Missing required production keys -> non-zero exit.
+    let missing = Command::new(bin)
+        .args([
+            "worker",
+            "--provider-mode",
+            "approve",
+            "--workspace-root",
+            root.to_str().unwrap(),
+        ])
+        .env("PAYGUARD_ENV", "production")
+        .env_remove("PAYGUARD_AGENT_AUTH_KEY")
+        .env_remove("PAYGUARD_APPROVAL_SIGNING_KEY")
+        .env_remove("PAYGUARD_PERMIT_SIGNING_KEY")
+        .env_remove("PAYGUARD_DATA_ENCRYPTION_KEY")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .output()
+        .expect("run payguard worker");
+    assert!(!missing.status.success());
+    let stderr_missing = String::from_utf8_lossy(&missing.stderr);
+    assert!(
+        stderr_missing.contains("PAYGUARD_AGENT_AUTH_KEY"),
+        "expected missing key diagnostic, got: {stderr_missing}"
+    );
+
+    // 2. Fixture/uniform keys ([0x22; 32], [0x33; 32]) rejected even in development mode.
+    let fixture = Command::new(bin)
+        .args([
+            "worker",
+            "--provider-mode",
+            "approve",
+            "--workspace-root",
+            root.to_str().unwrap(),
+        ])
+        .env("PAYGUARD_ENV", "development")
+        .env(
+            "PAYGUARD_PERMIT_SIGNING_KEY",
+            format!("fix-permit:v1:{}", "33".repeat(32)),
+        )
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .output()
+        .expect("run payguard worker");
+    assert!(!fixture.status.success());
+    let stderr_fix = String::from_utf8_lossy(&fixture.stderr);
+    assert!(
+        stderr_fix.contains("forbidden weak or fixture key"),
+        "expected fixture rejection diagnostic, got: {stderr_fix}"
+    );
+
+    // 3. Valid distinct OS-CSPRNG keys start cleanly in production mode.
+    let mk_key = |prefix: &str| {
+        let raw = payguard_core::generate_csprng_bytes::<32>().unwrap();
+        let hex_str: String = raw.iter().map(|b| format!("{b:02x}")).collect();
+        format!("{prefix}:v1:{hex_str}")
+    };
+    let mut prod = Command::new(bin)
+        .args([
+            "worker",
+            "--provider-mode",
+            "approve",
+            "--workspace-root",
+            root.to_str().unwrap(),
+        ])
+        .env("PAYGUARD_ENV", "production")
+        .env("PAYGUARD_AGENT_AUTH_KEY", mk_key("prod-agent"))
+        .env("PAYGUARD_APPROVAL_SIGNING_KEY", mk_key("prod-approval"))
+        .env("PAYGUARD_PERMIT_SIGNING_KEY", mk_key("prod-permit"))
+        .env("PAYGUARD_DATA_ENCRYPTION_KEY", mk_key("prod-enc"))
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn prod worker");
+    let mut stdin = prod.stdin.take().unwrap();
+    let mut stdout = BufReader::new(prod.stdout.take().unwrap());
+    stdin
+        .write_all(br#"{"contract_version":"payguard.worker.v1","request_id":"hp","op":"health"}"#)
+        .unwrap();
+    stdin.write_all(b"\n").unwrap();
+    stdin.flush().unwrap();
+    let mut line = String::new();
+    stdout.read_line(&mut line).unwrap();
+    let parsed: Value = serde_json::from_str(&line).unwrap();
+    assert_eq!(parsed["ok"], true);
+    drop(stdin);
+    let status = prod.wait().unwrap();
+    assert!(status.success());
+}

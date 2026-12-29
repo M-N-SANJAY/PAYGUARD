@@ -19,12 +19,14 @@ use std::process::ExitCode;
 
 use clap::ValueEnum;
 use payguard_core::fixtures::{
-    build_runtime_engine_with_python_ap2, load_trusted_merchant_keys_from_file, AGENT_001_ID,
+    load_trusted_merchant_keys_from_file, runtime_mission_001, standard_merchants, AGENT_001_ID,
+    MERCHANT_AMAZON_IN,
 };
 use payguard_core::{
-    trusted_system_unix_ts, AgentCredential, AgentRegistry, AuthorizationPermit,
-    AuthorizationRequest, AuthorizationResponse, Decision, ExecutionResult, MissionStatus,
-    PermitState, ReasonCode, SimulatedPaymentProvider, SimulatedProviderMode,
+    trusted_system_unix_ts, AgentCredential, Ap2VerificationRequest, AuthorizationEngine,
+    AuthorizationPermit, AuthorizationRequest, AuthorizationResponse, Decision, ExecutionResult,
+    MissionStatus, PermitState, PythonSubprocessVerifier, ReasonCode, RuntimeKeyConfig,
+    RuntimeMode, SimulatedPaymentProvider, SimulatedProviderMode,
 };
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -211,15 +213,6 @@ struct MissionInspectPayload {
     reserved_quantity: u32,
 }
 
-fn random_32_byte_key() -> [u8; 32] {
-    let mut key = [0u8; 32];
-    let a = Uuid::new_v4();
-    let b = Uuid::new_v4();
-    key[..16].copy_from_slice(a.as_bytes());
-    key[16..].copy_from_slice(b.as_bytes());
-    key
-}
-
 fn write_response(stdout: &mut impl Write, resp: &WorkerResponse) -> io::Result<()> {
     let line = serde_json::to_string(resp).map_err(io::Error::other)?;
     stdout.write_all(line.as_bytes())?;
@@ -240,15 +233,34 @@ pub fn run_worker(
         }
     };
 
-    let mut engine = build_runtime_engine_with_python_ap2(&workspace_root, started_at_unix_ts);
-    // Preserve the synthetic AP2 public JWK for AGENT_001 so real Python AP2 verification
-    // continues to validate key bindings once AGENT_001 is explicitly registered.
-    let default_agent_001_jwk = engine
-        .agents
-        .get(AGENT_001_ID)
-        .and_then(|rec| rec.ap2_public_jwk.clone());
+    let key_cfg = match RuntimeKeyConfig::from_env() {
+        Ok(cfg) => cfg,
+        Err(err) => {
+            eprintln!("payguard-worker: FATAL cryptographic key configuration error: {err}");
+            return ExitCode::from(1);
+        }
+    };
+    let runtime_mode = key_cfg.mode;
+    let agent_key_id = key_cfg.agent_auth_keys.active().key_id.clone();
+    let permit_key_id = key_cfg.permit_signing_keys.active().key_id.clone();
+
+    // Runtime engine uses validated CSPRNG/env-loaded keys and ZERO hardcoded secrets or test users/agents.
+    let mut engine = AuthorizationEngine::new_runtime(key_cfg).with_ap2_verifier(Box::new(
+        PythonSubprocessVerifier::discover(&workspace_root),
+    ));
+
+    // Load merchant identity catalog (history kept strictly decoupled).
+    for (merchant, previously_paid) in standard_merchants() {
+        if previously_paid {
+            engine
+                .merchant_history
+                .mark_previously_paid(&merchant.merchant_id);
+        }
+        engine.merchants.insert(merchant);
+    }
 
     // Explicitly configured trusted merchants file (flag or env var) MUST load cleanly or fail startup.
+    let mut merchant_anchor_loaded = false;
     let explicit_merchants_path = trusted_merchants_file.or_else(|| {
         std::env::var("PAYGUARD_TRUSTED_MERCHANTS_FILE")
             .ok()
@@ -258,10 +270,13 @@ pub fn run_worker(
     });
     if let Some(path) = explicit_merchants_path {
         match load_trusted_merchant_keys_from_file(&mut engine, &path) {
-            Ok(count) => eprintln!(
-                "payguard-worker: loaded {count} trusted merchant public key(s) from '{}'",
-                path.display()
-            ),
+            Ok(count) => {
+                merchant_anchor_loaded = count > 0;
+                eprintln!(
+                    "payguard-worker: loaded {count} trusted merchant public key(s) from '{}'",
+                    path.display()
+                );
+            }
             Err(err) => {
                 eprintln!("payguard-worker: FATAL {err}");
                 return ExitCode::from(1);
@@ -277,10 +292,13 @@ pub fn run_worker(
             let candidate = workspace_root.join(rel);
             if candidate.is_file() {
                 match load_trusted_merchant_keys_from_file(&mut engine, &candidate) {
-                    Ok(count) => eprintln!(
-                        "payguard-worker: loaded {count} trusted merchant public key(s) from '{}'",
-                        candidate.display()
-                    ),
+                    Ok(count) => {
+                        merchant_anchor_loaded = count > 0;
+                        eprintln!(
+                            "payguard-worker: loaded {count} trusted merchant public key(s) from '{}'",
+                            candidate.display()
+                        );
+                    }
                     Err(err) => {
                         eprintln!("payguard-worker: FATAL {err}");
                         return ExitCode::from(1);
@@ -291,8 +309,31 @@ pub fn run_worker(
         }
     }
 
-    // Wipe preloaded Phase 1 test agents so no hardcoded credentials work in worker mode.
-    engine.agents = AgentRegistry::new(random_32_byte_key());
+    // Development-only demo mission & optional synthetic public AP2 JWK lookup.
+    // Never loaded in Production mode; never loads hardcoded signing keys or credentials.
+    let mut default_agent_001_jwk = None;
+    if runtime_mode != RuntimeMode::Production {
+        engine.register_mission(runtime_mission_001(started_at_unix_ts));
+        let valid_auto_path = workspace_root
+            .join("fixtures")
+            .join("ap2")
+            .join("valid_autonomous_bundle.json");
+        if let Ok(raw) = std::fs::read_to_string(valid_auto_path) {
+            if let Ok(bundle) = serde_json::from_str::<Ap2VerificationRequest>(&raw) {
+                default_agent_001_jwk = bundle.trusted_keys.expected_agent_public_jwk;
+                if !merchant_anchor_loaded {
+                    if let Some(merchant_jwk) = bundle.trusted_keys.merchant_public_jwk {
+                        if let Some(mut merchant) =
+                            engine.merchants.get(MERCHANT_AMAZON_IN).cloned()
+                        {
+                            merchant.public_jwk = Some(merchant_jwk);
+                            engine.merchants.insert(merchant);
+                        }
+                    }
+                }
+            }
+        }
+    }
 
     let mut provider = SimulatedPaymentProvider::new(provider_mode.into());
     let mut permits_by_tx: HashMap<String, AuthorizationPermit> = HashMap::new();
@@ -300,7 +341,7 @@ pub fn run_worker(
     let mut requests_processed: u64 = 0;
 
     eprintln!(
-        "payguard-worker: started instance={worker_instance_id} provider_mode={provider_mode:?} contract={WORKER_CONTRACT_VERSION}"
+        "payguard-worker: started mode={runtime_mode:?} instance={worker_instance_id} agent_key_id={agent_key_id} permit_key_id={permit_key_id} provider_mode={provider_mode:?} contract={WORKER_CONTRACT_VERSION}"
     );
 
     let stdin = io::stdin();

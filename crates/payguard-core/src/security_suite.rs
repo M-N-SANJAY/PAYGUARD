@@ -863,6 +863,7 @@ fn test_18_capture_before_authorization() -> SecurityTestResult {
         checkout_hash: "fake".to_string(),
         issued_at_unix_ts: BASE_EVAL_TS,
         expires_at_unix_ts: BASE_EVAL_TS + 300,
+        signing_key_id: "forged-key".to_string(),
         hmac_tag_hex: "00".repeat(32),
     };
     let exec_forged = engine.capture_payment(Some(&forged), BASE_EVAL_TS);

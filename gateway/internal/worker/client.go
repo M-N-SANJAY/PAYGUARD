@@ -27,6 +27,7 @@ type Config struct {
 	WorkspaceRoot   string
 	ProviderMode    string
 	PythonBin       string
+	EnvOverrides    []string
 	CallTimeout     time.Duration
 	ShutdownTimeout time.Duration
 	Stderr          io.Writer
@@ -261,14 +262,42 @@ func Start(cfg Config) (*Client, error) {
 	} else {
 		cmd.Stderr = os.Stderr
 	}
-	if pythonBin := strings.TrimSpace(cfg.PythonBin); pythonBin != "" {
-		env := make([]string, 0, len(os.Environ())+1)
-		for _, kv := range os.Environ() {
-			if !strings.HasPrefix(strings.ToUpper(kv), "PAYGUARD_PYTHON_BIN=") {
-				env = append(env, kv)
+	if len(cfg.EnvOverrides) > 0 || strings.TrimSpace(cfg.PythonBin) != "" {
+		overrides := make(map[string]string, len(cfg.EnvOverrides)+1)
+		overrideOrder := make([]string, 0, len(cfg.EnvOverrides)+1)
+		for _, kv := range cfg.EnvOverrides {
+			eq := strings.IndexByte(kv, '=')
+			if eq <= 0 {
+				continue
 			}
+			keyUpper := strings.ToUpper(kv[:eq])
+			if _, exists := overrides[keyUpper]; !exists {
+				overrideOrder = append(overrideOrder, keyUpper)
+			}
+			overrides[keyUpper] = kv
 		}
-		env = append(env, "PAYGUARD_PYTHON_BIN="+pythonBin)
+		if pythonBin := strings.TrimSpace(cfg.PythonBin); pythonBin != "" {
+			keyUpper := "PAYGUARD_PYTHON_BIN"
+			if _, exists := overrides[keyUpper]; !exists {
+				overrideOrder = append(overrideOrder, keyUpper)
+			}
+			overrides[keyUpper] = "PAYGUARD_PYTHON_BIN=" + pythonBin
+		}
+
+		baseEnv := os.Environ()
+		env := make([]string, 0, len(baseEnv)+len(overrides))
+		for _, kv := range baseEnv {
+			eq := strings.IndexByte(kv, '=')
+			if eq > 0 {
+				if _, replaced := overrides[strings.ToUpper(kv[:eq])]; replaced {
+					continue
+				}
+			}
+			env = append(env, kv)
+		}
+		for _, keyUpper := range overrideOrder {
+			env = append(env, overrides[keyUpper])
+		}
 		cmd.Env = env
 	}
 

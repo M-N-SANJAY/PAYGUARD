@@ -11,12 +11,16 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
 
 	"github.com/payguard/gateway/internal/auth"
+	"github.com/payguard/gateway/internal/crypto"
+	"github.com/payguard/gateway/internal/db"
 	"github.com/payguard/gateway/internal/server"
+	pgwebauthn "github.com/payguard/gateway/internal/webauthn"
 	"github.com/payguard/gateway/internal/worker"
 )
 
@@ -43,6 +47,15 @@ func envDuration(key string, fallback time.Duration) time.Duration {
 	if v := strings.TrimSpace(os.Getenv(key)); v != "" {
 		if d, err := time.ParseDuration(v); err == nil && d > 0 {
 			return d
+		}
+	}
+	return fallback
+}
+
+func envSeconds(key string, fallback time.Duration) time.Duration {
+	if v := strings.TrimSpace(os.Getenv(key)); v != "" {
+		if secs, err := strconv.Atoi(v); err == nil && secs > 0 {
+			return time.Duration(secs) * time.Second
 		}
 	}
 	return fallback
@@ -113,6 +126,46 @@ func isLoopbackBind(listenAddr string) (host string, loopback bool, err error) {
 	return host, ip != nil && ip.IsLoopback(), nil
 }
 
+func persistKeyMetadata(ctx context.Context, backend auth.Backend, km *crypto.KeyManager, logger *log.Logger) {
+	now := time.Now().UTC()
+	rings := []*crypto.KeyRing{
+		km.AgentAuthKeys,
+		km.ApprovalSignKeys,
+		km.PermitSignKeys,
+		km.DataEncryptionKey,
+	}
+	for _, ring := range rings {
+		if ring == nil {
+			continue
+		}
+		active := ring.Active()
+		alg := "HMAC-SHA256"
+		if ring.Purpose() == crypto.PurposeDataEncryption {
+			alg = "AES-256-GCM"
+		}
+		for _, k := range ring.AllKeys() {
+			status := "RETIRED"
+			var activatedAt *time.Time
+			if k.KeyID == active.KeyID && k.KeyVersion == active.KeyVersion {
+				status = "ACTIVE"
+				activatedAt = &now
+			}
+			err := backend.UpsertKeyMetadata(ctx, auth.KeyMetadataRecord{
+				KeyID:                   k.KeyID,
+				Purpose:                 string(ring.Purpose()),
+				KeyVersion:              k.KeyVersion,
+				Algorithm:               alg,
+				PublicFingerprintSHA256: k.FingerprintSHA256(),
+				Status:                  status,
+				ActivatedAt:             activatedAt,
+			})
+			if err != nil {
+				logger.Printf("warning: failed to upsert key metadata for %s: %v", k.KeyID, err)
+			}
+		}
+	}
+}
+
 func main() {
 	logger := log.New(os.Stderr, "[payguard-gateway] ", log.LstdFlags|log.LUTC)
 	if err := run(logger); err != nil {
@@ -148,9 +201,50 @@ func run(logger *log.Logger) error {
 		}
 	}
 
-	store, err := auth.NewStore(*adminToken)
+	km, err := crypto.LoadKeyManagerFromEnv()
 	if err != nil {
-		return fmt.Errorf("failed to initialize auth store: %w", err)
+		return fmt.Errorf("failed to initialize cryptographic key manager: %w", err)
+	}
+	dbCfg, err := db.ConfigFromEnv(km.Mode)
+	if err != nil {
+		return fmt.Errorf("failed to load database configuration: %w", err)
+	}
+	waCfg, err := pgwebauthn.ConfigFromEnv(km.Mode)
+	if err != nil {
+		return fmt.Errorf("failed to load WebAuthn configuration: %w", err)
+	}
+	agentSigMaxSkew := envSeconds("PAYGUARD_AGENT_SIG_MAX_SKEW_SECS", 60*time.Second)
+
+	var backend auth.Backend
+	var storageLabel string
+	if dbCfg.AppURL != "" {
+		initCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		pgRepo, err := db.NewPostgresRepository(initCtx, dbCfg.AppURL, *adminToken)
+		cancel()
+		if err != nil {
+			return fmt.Errorf("failed to initialize PostgreSQL repository: %w", err)
+		}
+		defer pgRepo.Close()
+		backend = pgRepo
+		storageLabel = "postgresql"
+		logger.Printf("connected to PostgreSQL: %s", db.RedactDSN(dbCfg.AppURL))
+	} else {
+		store, err := auth.NewStore(*adminToken)
+		if err != nil {
+			return fmt.Errorf("failed to initialize auth store: %w", err)
+		}
+		backend = store
+		storageLabel = "in-memory (dev fallback)"
+		logger.Printf("PAYGUARD_DATABASE_URL unset in %s mode; using in-memory dev fallback store", km.Mode)
+	}
+
+	metaCtx, metaCancel := context.WithTimeout(context.Background(), 5*time.Second)
+	persistKeyMetadata(metaCtx, backend, km, logger)
+	metaCancel()
+
+	waSvc, err := pgwebauthn.NewService(waCfg, backend, km)
+	if err != nil {
+		return fmt.Errorf("failed to initialize WebAuthn service: %w", err)
 	}
 
 	// Bind the TCP listener BEFORE spawning the persistent Rust worker so an occupied port
@@ -166,6 +260,7 @@ func run(logger *log.Logger) error {
 		WorkspaceRoot:   *workspaceRoot,
 		ProviderMode:    *providerMode,
 		PythonBin:       *pythonBin,
+		EnvOverrides:    km.WorkerEnvOverrides(),
 		CallTimeout:     30 * time.Second,
 		ShutdownTimeout: *shutdownTimeout,
 		Stderr:          os.Stderr,
@@ -183,9 +278,16 @@ func run(logger *log.Logger) error {
 	if err != nil {
 		return fmt.Errorf("rust worker failed initial health check: %w", err)
 	}
-	logger.Printf("persistent rust worker ready: pid=%d instance=%s provider_mode=%s", health.PID, health.WorkerInstanceID, *providerMode)
+	logger.Printf("persistent rust worker ready: pid=%d instance=%s provider_mode=%s mode=%s", health.PID, health.WorkerInstanceID, *providerMode, km.Mode)
 
-	srv := server.New(store, workerClient, logger)
+	srv, err := server.NewWithOptions(backend, workerClient, logger, server.Options{
+		KeyManager:      km,
+		WebAuthn:        waSvc,
+		AgentSigMaxSkew: agentSigMaxSkew,
+	})
+	if err != nil {
+		return fmt.Errorf("failed to construct HTTP server: %w", err)
+	}
 	httpServer := &http.Server{
 		Addr:              *addr,
 		Handler:           srv.Handler(),
@@ -222,7 +324,7 @@ func run(logger *log.Logger) error {
 		}
 	}()
 
-	logger.Printf("PAYGUARD gateway listening on http://%s (PROTOTYPE: in-memory state, simulated provider only)", *addr)
+	logger.Printf("PAYGUARD gateway listening on http://%s (mode=%s storage=%s, simulated provider only)", *addr, km.Mode, storageLabel)
 	if err := httpServer.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
 		return fmt.Errorf("http server error: %w", err)
 	}

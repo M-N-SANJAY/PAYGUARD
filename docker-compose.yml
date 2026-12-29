@@ -1,0 +1,39 @@
+# Local development PostgreSQL for PAYGUARD (isolated from any future Tazama database).
+# Usage:
+#   docker compose up -d --wait
+#   powershell -ExecutionPolicy Bypass -File scripts/db-migrate.ps1 -Action up
+#   docker compose down
+
+services:
+  payguard-postgres:
+    image: postgres:17-alpine
+    container_name: payguard-postgres
+    restart: unless-stopped
+    stop_grace_period: 15s
+    environment:
+      POSTGRES_DB: ${PAYGUARD_PG_DB:-payguard}
+      POSTGRES_USER: ${PAYGUARD_PG_MIGRATOR_USER:-payguard_migrator}
+      POSTGRES_PASSWORD: ${PAYGUARD_PG_MIGRATOR_PASSWORD:-payguard_dev_migrator_change_me}
+      PAYGUARD_DB_APP_PASSWORD: ${PAYGUARD_DB_APP_PASSWORD:-payguard_dev_app_change_me}
+      PAYGUARD_DB_AUDIT_WRITER_PASSWORD: ${PAYGUARD_DB_AUDIT_WRITER_PASSWORD:-payguard_dev_audit_writer_change_me}
+      PAYGUARD_DB_AUDIT_VERIFIER_PASSWORD: ${PAYGUARD_DB_AUDIT_VERIFIER_PASSWORD:-payguard_dev_audit_verifier_change_me}
+    ports:
+      - "127.0.0.1:${PAYGUARD_PG_PORT:-5433}:5432"
+    volumes:
+      - payguard_pgdata:/var/lib/postgresql/data
+      - ./db/docker/00-init-roles.sh:/docker-entrypoint-initdb.d/00-init-roles.sh:ro
+    networks:
+      - payguard_db_net
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 2s
+      timeout: 3s
+      retries: 15
+      start_period: 3s
+
+volumes:
+  payguard_pgdata:
+
+networks:
+  payguard_db_net:
+    driver: bridge
