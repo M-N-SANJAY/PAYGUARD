@@ -35,7 +35,10 @@ use crate::payment_lifecycle::{
     ExecutionResult, PermitState, SimulatedPaymentProvider, SimulatedProviderOutcome,
 };
 use crate::quote::{verify_seller_quote, MerchantKeyRecord};
-use crate::risk::{DefaultClearRiskEvaluator, RiskContext, RiskEvaluator, RiskVerdict};
+use crate::risk::{
+    DefaultClearRiskEvaluator, ExternalRiskEvidence, RiskContext, RiskEvaluator, RiskVerdict,
+    VerifiedExternalRiskEvaluator, VerifiedRiskOutcome,
+};
 use serde::{Deserialize, Serialize};
 
 /// Obtain current UTC Unix timestamp (seconds) from the trusted host clock.
@@ -116,6 +119,10 @@ pub struct AuthoritativeEvalInput {
     pub recent_attempt_timestamps: Vec<i64>,
     #[serde(default)]
     pub ap2_leaf_already_consumed: bool,
+    #[serde(default)]
+    pub external_risk: Option<ExternalRiskEvidence>,
+    #[serde(default)]
+    pub require_external_risk: bool,
     pub request: AuthorizationRequest,
 }
 
@@ -1811,11 +1818,31 @@ impl AuthorizationEngine {
             currency: &req.currency,
             evaluation_unix_ts: trusted_now,
         };
-        match self.risk_evaluator.evaluate(&risk_ctx) {
-            Ok(RiskVerdict::Clear) => {}
-            Ok(RiskVerdict::AskUser(_)) => state.add_ask(ReasonCode::RiskCheckAskUser),
-            Ok(RiskVerdict::Block(_)) => state.add_block(ReasonCode::RiskCheckBlocked),
-            Err(_) => state.add_block(ReasonCode::RiskEvaluationFailed),
+        if let Some(ref ext_evidence) = input.external_risk {
+            let verifier = VerifiedExternalRiskEvaluator::new(ext_evidence.clone());
+            match verifier.evaluate_typed(&risk_ctx) {
+                VerifiedRiskOutcome::Clear => {
+                    // External CLEAR can NEVER override any core BLOCK or ASK_USER.
+                }
+                VerifiedRiskOutcome::AskUser(_) => {
+                    state.add_ask(ReasonCode::RiskCheckAskUser);
+                }
+                VerifiedRiskOutcome::Block(codes, _) => {
+                    for code in codes {
+                        state.add_block(code);
+                    }
+                }
+            }
+        } else if input.require_external_risk {
+            state.add_block(ReasonCode::RiskEvaluationFailed);
+            state.add_block(ReasonCode::TazamaUnavailable);
+        } else {
+            match self.risk_evaluator.evaluate(&risk_ctx) {
+                Ok(RiskVerdict::Clear) => {}
+                Ok(RiskVerdict::AskUser(_)) => state.add_ask(ReasonCode::RiskCheckAskUser),
+                Ok(RiskVerdict::Block(_)) => state.add_block(ReasonCode::RiskCheckBlocked),
+                Err(_) => state.add_block(ReasonCode::RiskEvaluationFailed),
+            }
         }
 
         // Rule 7: Bound single-use user approval (exact mission_id + version + digest + tx binding)

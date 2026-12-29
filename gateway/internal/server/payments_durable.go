@@ -1,13 +1,153 @@
 package server
 
 import (
+	"context"
 	"errors"
 	"net/http"
 
 	"github.com/payguard/gateway/internal/db"
+	"github.com/payguard/gateway/internal/lifecycle"
 	"github.com/payguard/gateway/internal/provider"
+	"github.com/payguard/gateway/internal/tazama"
 	"github.com/payguard/gateway/internal/worker"
 )
+
+func (s *Server) buildRiskContext(ctx context.Context, authAgentID string, rustReq worker.RustAuthorizationRequest) (*db.AuthorizeRiskContext, bool, error) {
+	if s.riskEvaluator == nil {
+		return nil, false, nil
+	}
+	now := s.nowFn().UTC()
+
+	// Stage 1: Read-only preflight + dry-run Rust evaluation (ZERO database row lock held).
+	// Skip calling Tazama if request is replay/duplicate/capability-denied or definitively core-BLOCKed.
+	pre, err := s.durable.PreflightAuthorizeSnapshot(ctx, authAgentID, rustReq, now)
+	if err != nil {
+		return nil, false, err
+	}
+	if pre.SkipExternalRisk {
+		return nil, true, nil
+	}
+	dryOut, err := s.worker.EvaluateAuthoritative(worker.AuthoritativeEvalInput{
+		AuthenticatedAgentID:    authAgentID,
+		AgentAP2PublicJWK:       pre.AgentAP2PublicJWK,
+		Mission:                 pre.MissionSnap,
+		Merchant:                pre.MerchantSnap,
+		Approval:                pre.ApprovalSnap,
+		RecentAttemptTimestamps: pre.RecentAttemptTS,
+		RequireExternalRisk:     false,
+		Request:                 rustReq,
+	})
+	if err != nil {
+		return nil, false, err
+	}
+	if dryOut.Response.Decision == "BLOCK" {
+		// Core PAYGUARD rules already definitively blocked this request; do not send to Tazama.
+		return nil, true, nil
+	}
+
+	// Stage 2: Execute Tazama v4.0.0 risk evaluation completely outside any DB lock/transaction.
+	riskRes := s.riskEvaluator.Evaluate(ctx, tazama.RiskEvalRequest{
+		TxID:        rustReq.TxID,
+		MissionID:   rustReq.MissionID,
+		UserID:      pre.MissionOwnerUserID,
+		AgentID:     authAgentID,
+		MerchantID:  rustReq.MerchantID,
+		PayeeID:     rustReq.PayeeID,
+		AmountPaise: rustReq.PriceBreakdown.FinalPayablePaise,
+		Currency:    rustReq.Currency,
+		ServerTime:  now,
+	})
+
+	var evalIDPtr, msgIDPtr, e2ePtr, detailPtr *string
+	if riskRes.TazamaEvaluationID != "" {
+		v := riskRes.TazamaEvaluationID
+		evalIDPtr = &v
+	}
+	if riskRes.TazamaMsgID != "" {
+		v := riskRes.TazamaMsgID
+		msgIDPtr = &v
+	}
+	if riskRes.EndToEndID != "" {
+		v := riskRes.EndToEndID
+		e2ePtr = &v
+	}
+	if riskRes.Detail != "" {
+		v := riskRes.Detail
+		detailPtr = &v
+	}
+
+	return &db.AuthorizeRiskContext{
+		RequireExternalRisk: true,
+		Evidence: &worker.ExternalRiskEvidence{
+			PolicyVersion:      riskRes.PolicyVersion,
+			TxID:               rustReq.TxID,
+			MissionID:          rustReq.MissionID,
+			MerchantID:         rustReq.MerchantID,
+			PayeeID:            rustReq.PayeeID,
+			AmountPaise:        rustReq.PriceBreakdown.FinalPayablePaise,
+			Currency:           rustReq.Currency,
+			Verdict:            riskRes.Verdict,
+			TazamaEvaluationID: evalIDPtr,
+			TazamaMsgID:        msgIDPtr,
+			EndToEndID:         e2ePtr,
+			EvaluatedAtUnixTS:  riskRes.EvaluatedAt.UTC().Unix(),
+			MaxAgeSecs:         30,
+			Detail:             detailPtr,
+		},
+		Record: &db.RiskEvaluationRecord{
+			TxID:                  rustReq.TxID,
+			TazamaEvaluationID:    riskRes.TazamaEvaluationID,
+			TazamaMsgID:           riskRes.TazamaMsgID,
+			EndToEndID:            riskRes.EndToEndID,
+			TenantID:              riskRes.TenantID,
+			PolicyVersion:         riskRes.PolicyVersion,
+			ProviderName:          "tazama-v4.0.0",
+			Verdict:               riskRes.Verdict,
+			TazamaStatus:          riskRes.TazamaStatus,
+			TypologyScore:         riskRes.TypologyScore,
+			AlertThreshold:        riskRes.AlertThreshold,
+			InterdictionThreshold: riskRes.InterdictionThreshold,
+			ReasonCodes:           riskRes.ReasonCodes,
+			EvidenceDigestHex:     riskRes.EvidenceDigestHex,
+			EvidenceJSON:          riskRes.EvidenceJSON,
+			LatencyMs:             riskRes.LatencyMs,
+			EvaluatedAt:           riskRes.EvaluatedAt,
+		},
+	}, false, nil
+}
+
+func (s *Server) emitPostPaymentFeedback(ctx context.Context, attemptID, txID, currency, stage string) {
+	if s.riskEvaluator == nil || s.durable == nil || attemptID == "" {
+		return
+	}
+	fb := s.riskEvaluator.SendPostPaymentFeedback(ctx, tazama.FeedbackRequest{
+		TxID:         txID,
+		PaymentStage: stage,
+		Currency:     currency,
+		ServerTime:   s.nowFn().UTC(),
+	})
+	errMsg := ""
+	if fb.Error != nil {
+		errMsg = fb.Error.Error()
+		s.logger.Printf("tazama feedback failed: tx_id=%s stage=%s err=%v", txID, stage, fb.Error)
+	}
+	if fb.IsoTxSts == "" {
+		return
+	}
+	if err := s.durable.RecordRiskFeedback(ctx, db.RiskFeedbackRecord{
+		AttemptID:    attemptID,
+		TxID:         txID,
+		PaymentStage: stage,
+		IsoTxSts:     fb.IsoTxSts,
+		TazamaMsgID:  fb.TazamaMsgID,
+		EndToEndID:   fb.EndToEndID,
+		Delivered:    fb.Delivered,
+		ErrorMessage: errMsg,
+		SentAt:       s.nowFn().UTC(),
+	}); err != nil {
+		s.logger.Printf("warning: failed to persist risk feedback event: tx_id=%s err=%v", txID, err)
+	}
+}
 
 func (s *Server) handleAuthorizePaymentDurable(w http.ResponseWriter, r *http.Request, authAgentID string, req authorizePaymentRequestDTO) {
 	rustReq := worker.RustAuthorizationRequest{
@@ -30,9 +170,30 @@ func (s *Server) handleAuthorizePaymentDurable(w http.ResponseWriter, r *http.Re
 		SellerQuote:            req.SellerQuote,
 	}
 
-	res, err := s.durable.AuthorizeWithRustTx(r.Context(), authAgentID, rustReq, s.nowFn(), func(input worker.AuthoritativeEvalInput) (*worker.AuthoritativeEvalOutput, error) {
-		return s.worker.EvaluateAuthoritative(input)
-	})
+	riskCtx, _, preErr := s.buildRiskContext(r.Context(), authAgentID, rustReq)
+	if preErr != nil {
+		if errors.Is(preErr, worker.ErrWorkerUnavailable) {
+			s.logger.Printf("worker preflight authorize error: tx_id=%s agent_id=%s err=%v", req.TxID, authAgentID, preErr)
+			writeBlockedError(w, http.StatusServiceUnavailable, "WORKER_UNAVAILABLE", "rust authorization worker unavailable; failing closed")
+			return
+		}
+		s.logger.Printf("preflight authorize error: tx_id=%s agent_id=%s err=%v", req.TxID, authAgentID, preErr)
+		writeBlockedError(w, http.StatusServiceUnavailable, "DATABASE_UNAVAILABLE", "authoritative persistence failed; failing closed")
+		return
+	}
+
+	// Stage 3: Locked PostgreSQL transaction + final authoritative Rust evaluation.
+	var res *db.AuthorizeTxResult
+	var err error
+	if riskCtx != nil {
+		res, err = s.durable.AuthorizeWithRustAndRiskTx(r.Context(), authAgentID, rustReq, riskCtx, s.nowFn(), func(input worker.AuthoritativeEvalInput) (*worker.AuthoritativeEvalOutput, error) {
+			return s.worker.EvaluateAuthoritative(input)
+		})
+	} else {
+		res, err = s.durable.AuthorizeWithRustTx(r.Context(), authAgentID, rustReq, s.nowFn(), func(input worker.AuthoritativeEvalInput) (*worker.AuthoritativeEvalOutput, error) {
+			return s.worker.EvaluateAuthoritative(input)
+		})
+	}
 	if err != nil {
 		if errors.Is(err, worker.ErrWorkerUnavailable) {
 			s.logger.Printf("worker authoritative authorize error: tx_id=%s agent_id=%s err=%v", req.TxID, authAgentID, err)
@@ -163,6 +324,7 @@ func (s *Server) handleDispatchPaymentDurable(w http.ResponseWriter, r *http.Req
 	outcome, settlement, permitState, retryProhibited, recErr := s.durable.RecordDispatchOutcomeTx(r.Context(), prep, provRes, callErr, s.nowFn())
 	if recErr != nil {
 		s.logger.Printf("durable dispatch outcome persist error: tx_id=%s err=%v", txID, recErr)
+		s.emitPostPaymentFeedback(r.Context(), prep.AttemptID, prep.TxID, prep.Currency, "UNKNOWN")
 		writeJSON(w, http.StatusServiceUnavailable, map[string]any{
 			"tx_id":             txID,
 			"outcome":           "UNKNOWN",
@@ -172,6 +334,15 @@ func (s *Server) handleDispatchPaymentDurable(w http.ResponseWriter, r *http.Req
 			"error_code":        "DATABASE_UNAVAILABLE_AFTER_SENT",
 		})
 		return
+	}
+
+	switch outcome {
+	case "PROVIDER_AUTHORIZED":
+		s.emitPostPaymentFeedback(r.Context(), prep.AttemptID, prep.TxID, prep.Currency, "PROVIDER_AUTHORIZED")
+	case "PROVIDER_FAILURE":
+		s.emitPostPaymentFeedback(r.Context(), prep.AttemptID, prep.TxID, prep.Currency, "DECLINED")
+	case "UNKNOWN":
+		s.emitPostPaymentFeedback(r.Context(), prep.AttemptID, prep.TxID, prep.Currency, "UNKNOWN")
 	}
 
 	resp := map[string]any{
@@ -249,6 +420,7 @@ func (s *Server) handleCapturePayment(w http.ResponseWriter, r *http.Request) {
 
 	outcome, settlement, permitState, recErr := pg.RecordCaptureOutcomeTx(r.Context(), prep, capRes, callErr, s.nowFn())
 	if recErr != nil {
+		s.emitPostPaymentFeedback(r.Context(), prep.AttemptID, prep.TxID, prep.Currency, "UNKNOWN")
 		writeJSON(w, http.StatusServiceUnavailable, map[string]any{
 			"tx_id":             txID,
 			"outcome":           "UNKNOWN",
@@ -258,6 +430,15 @@ func (s *Server) handleCapturePayment(w http.ResponseWriter, r *http.Request) {
 		})
 		return
 	}
+	switch outcome {
+	case "CAPTURED":
+		s.emitPostPaymentFeedback(r.Context(), prep.AttemptID, prep.TxID, prep.Currency, "CAPTURED")
+	case "CAPTURE_FAILED":
+		s.emitPostPaymentFeedback(r.Context(), prep.AttemptID, prep.TxID, prep.Currency, "DECLINED")
+	case "UNKNOWN":
+		s.emitPostPaymentFeedback(r.Context(), prep.AttemptID, prep.TxID, prep.Currency, "UNKNOWN")
+	}
+
 	resp := map[string]any{
 		"tx_id":                   txID,
 		"outcome":                 outcome,
@@ -367,6 +548,14 @@ func (s *Server) handleReconcilePayment(w http.ResponseWriter, r *http.Request) 
 		}
 		writeError(w, http.StatusServiceUnavailable, "RECONCILE_FAILED", err.Error())
 		return
+	}
+	switch newState {
+	case lifecycle.AttemptProviderAuthorized:
+		s.emitPostPaymentFeedback(r.Context(), att.AttemptID, att.TxID, att.Currency, "PROVIDER_AUTHORIZED")
+	case lifecycle.AttemptSucceeded:
+		s.emitPostPaymentFeedback(r.Context(), att.AttemptID, att.TxID, att.Currency, "CAPTURED")
+	case lifecycle.AttemptFailed:
+		s.emitPostPaymentFeedback(r.Context(), att.AttemptID, att.TxID, att.Currency, "DECLINED")
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"tx_id": txID, "state": newState})
 }

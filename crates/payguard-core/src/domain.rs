@@ -127,6 +127,15 @@ pub enum ReasonCode {
     ApprovalMissionDigestMismatch,
     PaymentAlreadyDispatched,
     InvalidStateTransition,
+
+    // Batch 3: External Tazama v4.0.0 risk evaluation boundary
+    TazamaUnavailable,
+    TazamaTimeout,
+    TazamaMalformedResult,
+    TazamaCorrelationMismatch,
+    TazamaReplayedResult,
+    TazamaStaleResult,
+    TazamaCircuitOpen,
 }
 
 impl std::fmt::Display for ReasonCode {

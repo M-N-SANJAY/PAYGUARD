@@ -21,6 +21,7 @@ import (
 	"github.com/payguard/gateway/internal/crypto"
 	"github.com/payguard/gateway/internal/db"
 	"github.com/payguard/gateway/internal/provider"
+	"github.com/payguard/gateway/internal/tazama"
 	pgwebauthn "github.com/payguard/gateway/internal/webauthn"
 	"github.com/payguard/gateway/internal/worker"
 )
@@ -48,6 +49,8 @@ type Options struct {
 	AgentSigMaxSkew time.Duration
 	NowFunc         func() time.Time
 	Provider        provider.Provider
+	RiskEvaluator   tazama.Evaluator
+	ArenaExecutor   ArenaExecutor
 	AnchorService   *audit.AnchorService
 	AuditVerifier   *audit.Verifier
 	Security        SecurityConfig
@@ -60,6 +63,8 @@ type Server struct {
 	durable         *db.PostgresRepository
 	worker          *worker.Client
 	provider        provider.Provider
+	riskEvaluator   tazama.Evaluator
+	arenaExecutor   ArenaExecutor
 	anchor          *audit.AnchorService
 	auditVerifier   *audit.Verifier
 	secCfg          SecurityConfig
@@ -151,6 +156,8 @@ func NewWithOptions(store auth.Backend, workerClient *worker.Client, logger *log
 		durable:         durable,
 		worker:          workerClient,
 		provider:        prov,
+		riskEvaluator:   opts.RiskEvaluator,
+		arenaExecutor:   opts.ArenaExecutor,
 		anchor:          opts.AnchorService,
 		auditVerifier:   opts.AuditVerifier,
 		secCfg:          opts.Security,
@@ -217,6 +224,13 @@ func (s *Server) registerRoutes() {
 	// Tamper-evident audit verification and checkpoint anchoring (admin-only).
 	s.mux.HandleFunc("POST /v1/audit/checkpoints", s.handleCreateAuditCheckpoint)
 	s.mux.HandleFunc("GET /v1/audit/verify", s.handleVerifyAuditChain)
+
+	// Batch 3: External Tazama v4.0.0 risk health & admin-only Attack Arena.
+	s.mux.HandleFunc("GET /v1/risk/health", s.handleRiskHealth)
+	s.mux.HandleFunc("GET /v1/arena/scenarios", s.handleListArenaScenarios)
+	s.mux.HandleFunc("POST /v1/arena/runs", s.handleRunArena)
+	s.mux.HandleFunc("GET /v1/arena/runs", s.handleListArenaRuns)
+	s.mux.HandleFunc("GET /v1/arena/runs/{run_id}", s.handleGetArenaRun)
 
 	// WebAuthn/passkey and cookie-less short-lived bearer sessions (human users only).
 	s.mux.HandleFunc("POST /v1/auth/webauthn/register/begin", s.handleWebAuthnRegisterBegin)
@@ -541,13 +555,19 @@ func (s *Server) handleHealthz(w http.ResponseWriter, r *http.Request) {
 		})
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{
+	payload := map[string]any{
 		"gateway_status":  "ok",
 		"gateway_pid":     os.Getpid(),
 		"database_status": dbStatus,
 		"worker_status":   health.Status,
 		"worker":          health,
-	})
+	}
+	if s.riskEvaluator != nil {
+		rs := s.riskEvaluator.Health(r.Context())
+		payload["risk_status"] = rs.Status
+		payload["risk"] = rs
+	}
+	writeJSON(w, http.StatusOK, payload)
 }
 
 type registerAgentRequestDTO struct {

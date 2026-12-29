@@ -76,7 +76,9 @@ pub use quote::{
     SignedSellerQuote, VerifiedSellerQuote,
 };
 pub use risk::{
-    DefaultClearRiskEvaluator, RiskContext, RiskEvaluator, RiskVerdict, StaticRiskEvaluator,
+    DefaultClearRiskEvaluator, ExternalRiskEvidence, ExternalRiskVerdict, RiskContext,
+    RiskEvaluator, RiskVerdict, StaticRiskEvaluator, VerifiedExternalRiskEvaluator,
+    VerifiedRiskOutcome, DEFAULT_EXTERNAL_RISK_MAX_AGE_SECS,
 };
 pub use security_suite::{
     run_all_security_tests, run_security_test_group, SecurityTestResult, TestGroup,

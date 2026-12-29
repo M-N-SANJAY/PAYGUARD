@@ -1,0 +1,437 @@
+# Isolated Local Tazama v4.0.0 Stack for PAYGUARD Batch 3
+# Pinned from official tazama-lf/tazama-stack@v4.0.0 release.
+# Database, Valkey, and NATS are strictly isolated from PAYGUARD's PostgreSQL (port 5433).
+#
+# Usage:
+#   powershell -ExecutionPolicy Bypass -File scripts/tazama-up.ps1
+#   powershell -ExecutionPolicy Bypass -File scripts/tazama-status.ps1
+#   powershell -ExecutionPolicy Bypass -File scripts/tazama-down.ps1
+
+services:
+  tazama-valkey:
+    container_name: payguard-tazama-valkey
+    hostname: valkey
+    image: ${TAZAMA_VALKEY_IMAGE:-valkey/valkey:7.2.5}
+    restart: unless-stopped
+    command: ["valkey-server", "--port", "6379", "--appendonly", "no"]
+    networks:
+      - tazama_net
+    healthcheck:
+      test: ["CMD-SHELL", "valkey-cli -p 6379 ping | grep -q PONG"]
+      interval: 3s
+      timeout: 3s
+      retries: 10
+      start_period: 3s
+
+  tazama-postgres:
+    container_name: payguard-tazama-postgres
+    hostname: core-postgres
+    image: ${TAZAMA_POSTGRES_IMAGE:-postgres:18}
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${TAZAMA_PG_USER:-postgres}
+      POSTGRES_PASSWORD: ${TAZAMA_PG_PASSWORD:-tazama_dev_only_change_me}
+    volumes:
+      - tazama_pgdata:/var/lib/postgresql
+      - ./postgres/init/00-CREATE.sql:/docker-entrypoint-initdb.d/00-CREATE.sql:ro
+      - ./postgres/init/01-public-base.sql:/docker-entrypoint-initdb.d/01-public-base.sql:ro
+      - ./postgres/init/02-public-dockerhub.sql:/docker-entrypoint-initdb.d/02-public-dockerhub.sql:ro
+    networks:
+      - tazama_net
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d configuration"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+      start_period: 15s
+
+  tazama-nats:
+    container_name: payguard-tazama-nats
+    hostname: nats
+    image: ${TAZAMA_NATS_IMAGE:-nats:2.10.24-alpine}
+    restart: unless-stopped
+    command: ["-m", "8222"]
+    ports:
+      - "127.0.0.1:${TAZAMA_NATS_PORT:-4222}:4222"
+      - "127.0.0.1:${TAZAMA_NATS_MONITOR_PORT:-8222}:8222"
+    networks:
+      - tazama_net
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:8222/healthz | grep -q ok"]
+      interval: 3s
+      timeout: 3s
+      retries: 10
+      start_period: 3s
+
+  tazama-tms-service:
+    container_name: payguard-tazama-tms
+    image: tazamaorg/tms-service:${TAZAMA_VERSION:-4.0.0}
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:${TAZAMA_TMS_PORT:-5000}:3000"
+    environment:
+      FUNCTION_NAME: transaction-monitoring-service
+      MAX_CPU: "1"
+      PORT: "3000"
+      QUOTING: "false"
+      AUTHENTICATED: "false"
+      NODE_ENV: dev
+      CORS_POLICY: demo
+      APM_ACTIVE: "false"
+      APM_SERVICE_NAME: tms-service
+      LOG_LEVEL: ${TAZAMA_LOG_LEVEL:-info}
+      REDIS_DATABASE: "0"
+      REDIS_SERVERS: '[{"host":"valkey","port":6379}]'
+      REDIS_AUTH: ""
+      REDIS_IS_CLUSTER: "false"
+      DISTRIBUTED_CACHETTL: "300"
+      DISTRIBUTED_CACHE_ENABLED: "false"
+      LOCAL_CACHETTL: "300"
+      LOCAL_CACHE_ENABLED: "false"
+      RAW_HISTORY_DATABASE: raw_history
+      RAW_HISTORY_DATABASE_HOST: core-postgres
+      RAW_HISTORY_DATABASE_USER: ${TAZAMA_PG_USER:-postgres}
+      RAW_HISTORY_DATABASE_PASSWORD: ${TAZAMA_PG_PASSWORD:-tazama_dev_only_change_me}
+      EVENT_HISTORY_DATABASE: event_history
+      EVENT_HISTORY_DATABASE_HOST: core-postgres
+      EVENT_HISTORY_DATABASE_USER: ${TAZAMA_PG_USER:-postgres}
+      EVENT_HISTORY_DATABASE_PASSWORD: ${TAZAMA_PG_PASSWORD:-tazama_dev_only_change_me}
+      STARTUP_TYPE: nats
+      SERVER_URL: nats:4222
+      PRODUCER_STREAM: event-director
+    depends_on:
+      tazama-valkey:
+        condition: service_healthy
+      tazama-postgres:
+        condition: service_healthy
+      tazama-nats:
+        condition: service_healthy
+    networks:
+      - tazama_net
+    healthcheck:
+      test: ["CMD", "/nodejs/bin/node", "-e", "fetch('http://127.0.0.1:3000/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 5s
+      timeout: 5s
+      retries: 15
+      start_period: 10s
+
+  tazama-event-director:
+    container_name: payguard-tazama-event-director
+    image: tazamaorg/event-director:${TAZAMA_VERSION:-4.0.0}
+    restart: unless-stopped
+    environment:
+      FUNCTION_NAME: event-director
+      MAX_CPU: "1"
+      PORT: "3000"
+      NODE_ENV: dev
+      APM_ACTIVE: "false"
+      APM_SERVICE_NAME: event-director
+      LOG_LEVEL: ${TAZAMA_LOG_LEVEL:-info}
+      REDIS_DATABASE: "0"
+      REDIS_SERVERS: '[{"host":"valkey","port":6379}]'
+      REDIS_AUTH: ""
+      REDIS_IS_CLUSTER: "false"
+      DISTRIBUTED_CACHETTL: "300"
+      DISTRIBUTED_CACHE_ENABLED: "false"
+      LOCAL_CACHETTL: "300"
+      LOCAL_CACHE_ENABLED: "false"
+      CONFIGURATION_DATABASE: configuration
+      CONFIGURATION_DATABASE_HOST: core-postgres
+      CONFIGURATION_DATABASE_USER: ${TAZAMA_PG_USER:-postgres}
+      CONFIGURATION_DATABASE_PASSWORD: ${TAZAMA_PG_PASSWORD:-tazama_dev_only_change_me}
+      STARTUP_TYPE: nats
+      SERVER_URL: nats:4222
+      CONSUMER_STREAM: event-director
+      SERVICE_CHANNEL_CONSUMER: service-channel
+      SERVICE_CHANNEL_PRODUCER: service-channel-ack
+      SERVICE_CHANNEL_CLASS: event-director
+    depends_on:
+      tazama-valkey:
+        condition: service_healthy
+      tazama-postgres:
+        condition: service_healthy
+      tazama-nats:
+        condition: service_healthy
+    networks:
+      - tazama_net
+
+  tazama-event-flow:
+    container_name: payguard-tazama-event-flow
+    image: tazamaorg/event-flow:${TAZAMA_VERSION:-4.0.0}
+    restart: unless-stopped
+    environment:
+      FUNCTION_NAME: event-flow-rule-processor
+      RULE_NAME: EFRuP
+      RULE_VERSION: "4.0.0"
+      NODE_ENV: dev
+      MAX_CPU: "1"
+      SUPPRESS_ALERTS: "true"
+      INTERDICTION_DESTINATION: global
+      INTERDICTION_PRODUCER: interdiction-service-ef
+      APM_ACTIVE: "false"
+      APM_SERVICE_NAME: event-flow
+      LOG_LEVEL: ${TAZAMA_LOG_LEVEL:-info}
+      REDIS_DATABASE: "0"
+      REDIS_SERVERS: '[{"host":"valkey","port":6379}]'
+      REDIS_AUTH: ""
+      REDIS_IS_CLUSTER: "false"
+      DISTRIBUTED_CACHETTL: "300"
+      DISTRIBUTED_CACHE_ENABLED: "false"
+      LOCAL_CACHETTL: "300"
+      LOCAL_CACHE_ENABLED: "false"
+      CONFIGURATION_DATABASE: configuration
+      CONFIGURATION_DATABASE_HOST: core-postgres
+      CONFIGURATION_DATABASE_USER: ${TAZAMA_PG_USER:-postgres}
+      CONFIGURATION_DATABASE_PASSWORD: ${TAZAMA_PG_PASSWORD:-tazama_dev_only_change_me}
+      EVENT_HISTORY_DATABASE: event_history
+      EVENT_HISTORY_DATABASE_HOST: core-postgres
+      EVENT_HISTORY_DATABASE_USER: ${TAZAMA_PG_USER:-postgres}
+      EVENT_HISTORY_DATABASE_PASSWORD: ${TAZAMA_PG_PASSWORD:-tazama_dev_only_change_me}
+      RAW_HISTORY_DATABASE: raw_history
+      RAW_HISTORY_DATABASE_HOST: core-postgres
+      RAW_HISTORY_DATABASE_USER: ${TAZAMA_PG_USER:-postgres}
+      RAW_HISTORY_DATABASE_PASSWORD: ${TAZAMA_PG_PASSWORD:-tazama_dev_only_change_me}
+      STARTUP_TYPE: nats
+      SERVER_URL: nats:4222
+      SERVICE_CHANNEL_CONSUMER: service-channel
+      SERVICE_CHANNEL_PRODUCER: service-channel-ack
+      SERVICE_CHANNEL_CLASS: event-flow
+    depends_on:
+      tazama-valkey:
+        condition: service_healthy
+      tazama-postgres:
+        condition: service_healthy
+      tazama-nats:
+        condition: service_healthy
+    networks:
+      - tazama_net
+
+  tazama-rule-901:
+    container_name: payguard-tazama-rule-901
+    image: tazamaorg/rule-901:${TAZAMA_VERSION:-4.0.0}
+    restart: unless-stopped
+    environment:
+      FUNCTION_NAME: rule-901-rel-4-0-0
+      RULE_VERSION: "4.0.0"
+      RULE_NAME: "901"
+      NODE_ENV: dev
+      MAX_CPU: "1"
+      SUPPRESS_ALERTS: "true"
+      APM_ACTIVE: "false"
+      APM_SERVICE_NAME: rule-901
+      LOG_LEVEL: ${TAZAMA_LOG_LEVEL:-info}
+      LOCAL_CACHETTL: "300"
+      LOCAL_CACHE_ENABLED: "true"
+      CONFIGURATION_DATABASE: configuration
+      CONFIGURATION_DATABASE_HOST: core-postgres
+      CONFIGURATION_DATABASE_USER: ${TAZAMA_PG_USER:-postgres}
+      CONFIGURATION_DATABASE_PASSWORD: ${TAZAMA_PG_PASSWORD:-tazama_dev_only_change_me}
+      EVENT_HISTORY_DATABASE: event_history
+      EVENT_HISTORY_DATABASE_HOST: core-postgres
+      EVENT_HISTORY_DATABASE_USER: ${TAZAMA_PG_USER:-postgres}
+      EVENT_HISTORY_DATABASE_PASSWORD: ${TAZAMA_PG_PASSWORD:-tazama_dev_only_change_me}
+      RAW_HISTORY_DATABASE: raw_history
+      RAW_HISTORY_DATABASE_HOST: core-postgres
+      RAW_HISTORY_DATABASE_USER: ${TAZAMA_PG_USER:-postgres}
+      RAW_HISTORY_DATABASE_PASSWORD: ${TAZAMA_PG_PASSWORD:-tazama_dev_only_change_me}
+      STARTUP_TYPE: nats
+      SERVER_URL: nats:4222
+    depends_on:
+      tazama-valkey:
+        condition: service_healthy
+      tazama-postgres:
+        condition: service_healthy
+      tazama-nats:
+        condition: service_healthy
+    networks:
+      - tazama_net
+
+  tazama-rule-902:
+    container_name: payguard-tazama-rule-902
+    image: tazamaorg/rule-902:${TAZAMA_VERSION:-4.0.0}
+    restart: unless-stopped
+    environment:
+      FUNCTION_NAME: rule-902-rel-4-0-0
+      RULE_VERSION: "4.0.0"
+      RULE_NAME: "902"
+      NODE_ENV: dev
+      MAX_CPU: "1"
+      SUPPRESS_ALERTS: "true"
+      APM_ACTIVE: "false"
+      APM_SERVICE_NAME: rule-902
+      LOG_LEVEL: ${TAZAMA_LOG_LEVEL:-info}
+      LOCAL_CACHETTL: "300"
+      LOCAL_CACHE_ENABLED: "true"
+      CONFIGURATION_DATABASE: configuration
+      CONFIGURATION_DATABASE_HOST: core-postgres
+      CONFIGURATION_DATABASE_USER: ${TAZAMA_PG_USER:-postgres}
+      CONFIGURATION_DATABASE_PASSWORD: ${TAZAMA_PG_PASSWORD:-tazama_dev_only_change_me}
+      EVENT_HISTORY_DATABASE: event_history
+      EVENT_HISTORY_DATABASE_HOST: core-postgres
+      EVENT_HISTORY_DATABASE_USER: ${TAZAMA_PG_USER:-postgres}
+      EVENT_HISTORY_DATABASE_PASSWORD: ${TAZAMA_PG_PASSWORD:-tazama_dev_only_change_me}
+      RAW_HISTORY_DATABASE: raw_history
+      RAW_HISTORY_DATABASE_HOST: core-postgres
+      RAW_HISTORY_DATABASE_USER: ${TAZAMA_PG_USER:-postgres}
+      RAW_HISTORY_DATABASE_PASSWORD: ${TAZAMA_PG_PASSWORD:-tazama_dev_only_change_me}
+      STARTUP_TYPE: nats
+      SERVER_URL: nats:4222
+    depends_on:
+      tazama-valkey:
+        condition: service_healthy
+      tazama-postgres:
+        condition: service_healthy
+      tazama-nats:
+        condition: service_healthy
+    networks:
+      - tazama_net
+
+  tazama-typology-processor:
+    container_name: payguard-tazama-typology-processor
+    image: tazamaorg/typology-processor:${TAZAMA_VERSION:-4.0.0}
+    restart: unless-stopped
+    environment:
+      FUNCTION_NAME: typology-processor
+      NODE_ENV: dev
+      MAX_CPU: "1"
+      SUPPRESS_ALERTS: "false"
+      APM_ACTIVE: "false"
+      APM_SERVICE_NAME: typology-processor
+      LOG_LEVEL: ${TAZAMA_LOG_LEVEL:-info}
+      REDIS_DATABASE: "0"
+      REDIS_SERVERS: '[{"host":"valkey","port":6379}]'
+      REDIS_AUTH: ""
+      REDIS_IS_CLUSTER: "false"
+      DISTRIBUTED_CACHETTL: "300"
+      DISTRIBUTED_CACHE_ENABLED: "false"
+      LOCAL_CACHETTL: "300"
+      LOCAL_CACHE_ENABLED: "false"
+      CONFIGURATION_DATABASE: configuration
+      CONFIGURATION_DATABASE_HOST: core-postgres
+      CONFIGURATION_DATABASE_USER: ${TAZAMA_PG_USER:-postgres}
+      CONFIGURATION_DATABASE_PASSWORD: ${TAZAMA_PG_PASSWORD:-tazama_dev_only_change_me}
+      STARTUP_TYPE: nats
+      SERVER_URL: nats:4222
+      SERVICE_CHANNEL_CONSUMER: service-channel
+      SERVICE_CHANNEL_PRODUCER: service-channel-ack
+      SERVICE_CHANNEL_CLASS: typology-processor
+      INTERDICTION_DESTINATION: global
+      INTERDICTION_PRODUCER: interdiction-service-tp
+    depends_on:
+      tazama-valkey:
+        condition: service_healthy
+      tazama-postgres:
+        condition: service_healthy
+      tazama-nats:
+        condition: service_healthy
+    networks:
+      - tazama_net
+
+  tazama-event-adjudicator:
+    container_name: payguard-tazama-event-adjudicator
+    image: tazamaorg/event-adjudicator:${TAZAMA_VERSION:-4.0.0}
+    restart: unless-stopped
+    environment:
+      FUNCTION_NAME: event-adjudicator
+      NODE_ENV: dev
+      MAX_CPU: "1"
+      SUPPRESS_ALERTS: "false"
+      ALERTS_ONLY: "false"
+      APM_ACTIVE: "false"
+      APM_SERVICE_NAME: event-adjudicator
+      LOG_LEVEL: ${TAZAMA_LOG_LEVEL:-info}
+      REDIS_DATABASE: "0"
+      REDIS_SERVERS: '[{"host":"valkey","port":6379}]'
+      REDIS_AUTH: ""
+      REDIS_IS_CLUSTER: "false"
+      DISTRIBUTED_CACHETTL: "300"
+      DISTRIBUTED_CACHE_ENABLED: "false"
+      LOCAL_CACHETTL: "300"
+      LOCAL_CACHE_ENABLED: "false"
+      RAW_HISTORY_DATABASE: raw_history
+      RAW_HISTORY_DATABASE_HOST: core-postgres
+      RAW_HISTORY_DATABASE_USER: ${TAZAMA_PG_USER:-postgres}
+      RAW_HISTORY_DATABASE_PASSWORD: ${TAZAMA_PG_PASSWORD:-tazama_dev_only_change_me}
+      CONFIGURATION_DATABASE: configuration
+      CONFIGURATION_DATABASE_HOST: core-postgres
+      CONFIGURATION_DATABASE_USER: ${TAZAMA_PG_USER:-postgres}
+      CONFIGURATION_DATABASE_PASSWORD: ${TAZAMA_PG_PASSWORD:-tazama_dev_only_change_me}
+      EVALUATION_DATABASE: evaluation
+      EVALUATION_DATABASE_HOST: core-postgres
+      EVALUATION_DATABASE_USER: ${TAZAMA_PG_USER:-postgres}
+      EVALUATION_DATABASE_PASSWORD: ${TAZAMA_PG_PASSWORD:-tazama_dev_only_change_me}
+      STARTUP_TYPE: nats
+      SERVER_URL: nats:4222
+      SERVICE_CHANNEL_CONSUMER: service-channel
+      SERVICE_CHANNEL_PRODUCER: service-channel-ack
+      SERVICE_CHANNEL_CLASS: event-adjudicator
+      ALERT_DESTINATION: global
+      ALERT_PRODUCER: investigation-service
+    depends_on:
+      tazama-valkey:
+        condition: service_healthy
+      tazama-postgres:
+        condition: service_healthy
+      tazama-nats:
+        condition: service_healthy
+    networks:
+      - tazama_net
+
+  # Decodes internal FRMSMessage protobuf from event-adjudicator and emits JSON CMSRequest to PAYGUARD.
+  tazama-relay-ea:
+    container_name: payguard-tazama-relay-ea
+    image: tazamaorg/relay-service-integration-nats:${TAZAMA_VERSION:-4.0.0}
+    restart: unless-stopped
+    environment:
+      FUNCTION_NAME: relay-service-ea
+      STARTUP_TYPE: nats
+      NODE_ENV: dev
+      MAX_CPU: "1"
+      SERVER_URL: nats:4222
+      DESTINATION_TRANSPORT_URL: nats:4222
+      OUTPUT_TO_JSON: "true"
+      CONSUMER_STREAM: investigation-service
+      PRODUCER_STREAM: ${TAZAMA_ADJUDICATION_SUBJECT:-payguard.tazama.adjudication}
+      APM_ACTIVE: "false"
+      APM_SERVICE_NAME: relay-service-ea
+      LOG_LEVEL: ${TAZAMA_LOG_LEVEL:-info}
+    depends_on:
+      tazama-nats:
+        condition: service_healthy
+      tazama-event-adjudicator:
+        condition: service_started
+    networks:
+      - tazama_net
+
+  # Decodes internal FRMSMessage protobuf from typology-processor interdictions and emits JSON to PAYGUARD.
+  tazama-relay-tp:
+    container_name: payguard-tazama-relay-tp
+    image: tazamaorg/relay-service-integration-nats:${TAZAMA_VERSION:-4.0.0}
+    restart: unless-stopped
+    environment:
+      FUNCTION_NAME: relay-service-tp
+      STARTUP_TYPE: nats
+      NODE_ENV: dev
+      MAX_CPU: "1"
+      SERVER_URL: nats:4222
+      DESTINATION_TRANSPORT_URL: nats:4222
+      OUTPUT_TO_JSON: "true"
+      CONSUMER_STREAM: interdiction-service-tp
+      PRODUCER_STREAM: ${TAZAMA_INTERDICTION_SUBJECT:-payguard.tazama.interdiction}
+      APM_ACTIVE: "false"
+      APM_SERVICE_NAME: relay-service-tp
+      LOG_LEVEL: ${TAZAMA_LOG_LEVEL:-info}
+    depends_on:
+      tazama-nats:
+        condition: service_healthy
+      tazama-typology-processor:
+        condition: service_started
+    networks:
+      - tazama_net
+
+volumes:
+  tazama_pgdata:
+
+networks:
+  tazama_net:
+    driver: bridge

@@ -259,6 +259,8 @@ fn authoritative_eval_enforces_mission_states_version_digest_and_quote() {
             approval: appr,
             recent_attempt_timestamps: vec![],
             ap2_leaf_already_consumed: false,
+            external_risk: None,
+            require_external_risk: false,
             request: r,
         }
     };

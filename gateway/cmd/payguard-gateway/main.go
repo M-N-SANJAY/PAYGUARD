@@ -19,6 +19,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/payguard/gateway/internal/arena"
 	"github.com/payguard/gateway/internal/audit"
 	"github.com/payguard/gateway/internal/auth"
 	"github.com/payguard/gateway/internal/crypto"
@@ -27,6 +28,7 @@ import (
 	"github.com/payguard/gateway/internal/provider"
 	"github.com/payguard/gateway/internal/recovery"
 	"github.com/payguard/gateway/internal/server"
+	"github.com/payguard/gateway/internal/tazama"
 	pgwebauthn "github.com/payguard/gateway/internal/webauthn"
 	"github.com/payguard/gateway/internal/worker"
 )
@@ -256,6 +258,21 @@ func run(logger *log.Logger) error {
 
 	mockProvider := provider.NewMockProvider(*providerMode)
 
+	var riskEval tazama.Evaluator
+	tazCfg := tazama.ConfigFromEnv()
+	if tazCfg.Enabled {
+		if pgRepo != nil {
+			tazCfg.ReplayChecker = pgRepo.HasSeenTazamaEvaluationID
+		}
+		tc, err := tazama.NewClient(tazCfg)
+		if err != nil {
+			return fmt.Errorf("failed to initialize Tazama v4.0.0 client: %w", err)
+		}
+		defer func() { _ = tc.Close() }()
+		riskEval = tc
+		logger.Printf("Tazama v4.0.0 risk evaluator enabled: tms=%s nats=%s policy=%s", tazCfg.TMSBaseURL, tazCfg.NATSURL, tazama.PolicyVersion)
+	}
+
 	var anchorSvc *audit.AnchorService
 	var auditVerifier *audit.Verifier
 	if pgRepo != nil {
@@ -400,6 +417,8 @@ func run(logger *log.Logger) error {
 		WebAuthn:        waSvc,
 		AgentSigMaxSkew: agentSigMaxSkew,
 		Provider:        mockProvider,
+		RiskEvaluator:   riskEval,
+		ArenaExecutor:   &arena.ExecutorAdapter{Root: *workspaceRoot},
 		AnchorService:   anchorSvc,
 		AuditVerifier:   auditVerifier,
 		Security: server.SecurityConfig{

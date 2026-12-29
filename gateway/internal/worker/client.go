@@ -274,6 +274,24 @@ type AuthoritativeApprovalPayload struct {
 	Voided           bool   `json:"voided"`
 }
 
+// ExternalRiskEvidence matches payguard_core::risk::ExternalRiskEvidence.
+type ExternalRiskEvidence struct {
+	PolicyVersion      string  `json:"policy_version"`
+	TxID               string  `json:"tx_id"`
+	MissionID          string  `json:"mission_id"`
+	MerchantID         string  `json:"merchant_id"`
+	PayeeID            string  `json:"payee_id"`
+	AmountPaise        uint64  `json:"amount_paise"`
+	Currency           string  `json:"currency"`
+	Verdict            string  `json:"verdict"`
+	TazamaEvaluationID *string `json:"tazama_evaluation_id,omitempty"`
+	TazamaMsgID        *string `json:"tazama_msg_id,omitempty"`
+	EndToEndID         *string `json:"end_to_end_id,omitempty"`
+	EvaluatedAtUnixTS  int64   `json:"evaluated_at_unix_ts"`
+	MaxAgeSecs         int64   `json:"max_age_secs,omitempty"`
+	Detail             *string `json:"detail,omitempty"`
+}
+
 // AuthoritativeEvalInput matches Rust's AuthoritativeEvalInput.
 type AuthoritativeEvalInput struct {
 	AuthenticatedAgentID    string                        `json:"authenticated_agent_id"`
@@ -283,6 +301,8 @@ type AuthoritativeEvalInput struct {
 	Approval                *AuthoritativeApprovalPayload `json:"approval"`
 	RecentAttemptTimestamps []int64                       `json:"recent_attempt_timestamps"`
 	AP2LeafAlreadyConsumed  bool                          `json:"ap2_leaf_already_consumed"`
+	ExternalRisk            *ExternalRiskEvidence         `json:"external_risk,omitempty"`
+	RequireExternalRisk     bool                          `json:"require_external_risk,omitempty"`
 	Request                 RustAuthorizationRequest      `json:"request"`
 }
 
