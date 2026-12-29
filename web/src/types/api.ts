@@ -1,0 +1,209 @@
+// Exact mirrors of PAYGUARD Go gateway DTOs (never includes admin-only or secret fields).
+
+export interface ApiErrorBody {
+  error_code: string;
+  message: string;
+  decision?: string;
+  permit_issued?: boolean;
+  settlement_status?: string;
+}
+
+export interface MissionView {
+  mission_id: string;
+  owner_user_id: string;
+  agent_id: string;
+  purpose: string;
+  current_version: number;
+  current_digest_hex: string;
+  approved: boolean;
+  approved_at?: string;
+  status: 'DRAFT' | 'ACTIVE' | 'PAUSED' | 'REVOKED' | 'EXPIRED' | string;
+  currency: string;
+  max_item_price_paise: number;
+  max_total_paise: number;
+  spent_paise: number;
+  held_paise: number;
+  max_qty_per_tx: number;
+  max_total_qty: number;
+  qty_bought: number;
+  qty_held: number;
+  verified_merchants_only: boolean;
+  first_time_merchant_requires_approval: boolean;
+  max_price_drift_bps: number;
+  fee_policy: string;
+  velocity_window_secs: number;
+  velocity_ask_after: number;
+  velocity_block_after: number;
+  valid_from: string;
+  expires_at: string;
+  permit_ttl_secs: number;
+  require_ap2_evidence: boolean;
+  require_seller_quote: boolean;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface CreateMissionPayload {
+  mission_id: string;
+  agent_id: string;
+  purpose: string;
+  currency: string;
+  max_item_price_paise: number;
+  max_total_paise: number;
+  max_qty_per_tx: number;
+  max_total_qty: number;
+  verified_merchants_only?: boolean;
+  first_time_merchant_requires_approval?: boolean;
+  max_price_drift_bps?: number;
+  fee_policy?: string;
+  velocity_window_secs?: number;
+  velocity_ask_after?: number;
+  velocity_block_after?: number;
+  expires_in_seconds?: number;
+  permit_ttl_secs?: number;
+  require_ap2_evidence?: boolean;
+  require_seller_quote?: boolean;
+}
+
+export interface ModifyMissionPayload {
+  purpose?: string;
+  max_item_price_paise?: number;
+  max_total_paise?: number;
+  max_qty_per_tx?: number;
+  max_total_qty?: number;
+  verified_merchants_only?: boolean;
+  first_time_merchant_requires_approval?: boolean;
+  max_price_drift_bps?: number;
+  fee_policy?: string;
+  expires_at_unix_ts?: number;
+  permit_ttl_secs?: number;
+  require_ap2_evidence?: boolean;
+  require_seller_quote?: boolean;
+}
+
+export interface ApproveMissionPayload {
+  expected_version: number;
+  expected_digest_hex: string;
+}
+
+export interface CreateTxApprovalPayload {
+  tx_id: string;
+  checkout_hash: string;
+  merchant_id: string;
+  payee_id: string;
+  amount_paise: number;
+  currency: string;
+  expires_in_seconds?: number;
+}
+
+export interface ApprovalView {
+  approval_id: string;
+  mission_id: string;
+  mission_version: number;
+  mission_digest_hex: string;
+  tx_id: string;
+  checkout_hash: string;
+  merchant_id: string;
+  payee_id: string;
+  amount_paise: number;
+  currency: string;
+  issued_at: string;
+  expires_at: string;
+  consumed_at?: string;
+  voided_at?: string;
+}
+
+export interface PaymentAttemptView {
+  attempt_id: string;
+  tx_id: string;
+  agent_id: string;
+  mission_id: string;
+  mission_owner_user_id: string;
+  mission_version: number;
+  merchant_id: string;
+  payee_id: string;
+  amount_paise: number;
+  quantity: number;
+  currency: string;
+  decision: 'ALLOW' | 'ASK_USER' | 'BLOCK' | string;
+  state: string;
+  reason_codes: string[];
+  permit_id?: string;
+  permit_state?: string;
+  provider_ref?: string;
+  capture_ref?: string;
+  provider_idempotency_key?: string;
+  capture_idempotency_key?: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface UserSummary {
+  id: string;
+  username: string;
+  display_name: string;
+  status?: string;
+}
+
+export interface SessionView {
+  session_id: string;
+  user_id: string;
+  auth_method: string;
+  created_at: string;
+  expires_at: string;
+  revoked_at?: string;
+}
+
+export interface WebAuthnCredentialRecord {
+  id: string;
+  user_id: string;
+  sign_count?: number;
+  transports?: string[];
+  created_at: string;
+  last_used_at?: string;
+  revoked_at?: string;
+  revoke_reason?: string;
+}
+
+export interface WebAuthnBeginResponse {
+  challenge_id: string;
+  options: Record<string, unknown>;
+}
+
+export interface WebAuthnFinishResponse {
+  user: UserSummary;
+  credential_id: string;
+  session: SessionView;
+  session_token: string;
+  auth_scheme: 'Bearer' | string;
+}
+
+export interface GatewayHealth {
+  gateway_status: string;
+  database_status?: string;
+  worker_status?: string;
+  risk_status?: string;
+  risk?: RiskHealth;
+}
+
+export interface RiskHealth {
+  enabled: boolean;
+  status: 'ok' | 'degraded' | 'unavailable' | 'disabled' | string;
+  tms_reachable?: boolean;
+  nats_connected?: boolean;
+  circuit_state?: string;
+  policy_version?: string;
+  contract_version?: string;
+  last_error?: string;
+}
+
+export interface CapabilityGrantView {
+  grant_id: string;
+  agent_id: string;
+  mission_id: string;
+  scope: string;
+  revoked: boolean;
+  revoked_at?: string;
+  revoke_reason?: string;
+  expires_at?: string;
+}

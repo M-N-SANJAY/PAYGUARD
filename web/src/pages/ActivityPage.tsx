@@ -1,0 +1,289 @@
+import React, { useMemo, useState } from 'react';
+import { Link, useNavigate } from 'react-router-dom';
+import { Search, FileArchive, ChevronRight } from 'lucide-react';
+import { useApp } from '../context/AppContext';
+import { paymentService } from '../services/paymentService';
+import { PageHeader } from '../components/ui/PageHeader';
+import { Button } from '../components/ui/Button';
+import { StatusBadge } from '../components/ui/StatusBadge';
+import { EmptyState, ErrorBanner } from '../components/ui/Feedback';
+import { ExportEvidenceModal } from '../components/activity/ExportEvidenceModal';
+import { formatPaiseINR } from '../utils/money';
+import { formatShortTimeIST, mapPaymentAttemptToActivity } from '../utils/format';
+import { cn } from '../utils/cn';
+
+function todayIsoDate(): string {
+  return new Date().toISOString().slice(0, 10);
+}
+
+function daysAgoIsoDate(days: number): string {
+  return new Date(Date.now() - days * 86400 * 1000).toISOString().slice(0, 10);
+}
+
+export const ActivityPage: React.FC = () => {
+  const { activity, mode, addLookedUpActivity } = useApp();
+  const navigate = useNavigate();
+
+  const [search, setSearch] = useState('');
+  const [fromDate, setFromDate] = useState(daysAgoIsoDate(30));
+  const [toDate, setToDate] = useState(todayIsoDate());
+  const [merchantFilter, setMerchantFilter] = useState('all');
+  const [assistantFilter, setAssistantFilter] = useState('all');
+  const [outcomeFilter, setOutcomeFilter] = useState('all');
+  const [exportOpen, setExportOpen] = useState(false);
+
+  const [lookupTxId, setLookupTxId] = useState('');
+  const [lookupBusy, setLookupBusy] = useState(false);
+  const [lookupError, setLookupError] = useState<string | null>(null);
+
+  const merchantOptions = useMemo(
+    () => Array.from(new Set(activity.map((r) => r.merchant_name))).sort(),
+    [activity],
+  );
+  const assistantOptions = useMemo(
+    () => Array.from(new Set(activity.map((r) => r.agent_name))).sort(),
+    [activity],
+  );
+
+  const filtered = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    return activity.filter((r) => {
+      if (q && !r.merchant_name.toLowerCase().includes(q) && !r.reference.toLowerCase().includes(q) && !r.merchant_domain.toLowerCase().includes(q)) {
+        return false;
+      }
+      if (merchantFilter !== 'all' && r.merchant_name !== merchantFilter) return false;
+      if (assistantFilter !== 'all' && r.agent_name !== assistantFilter) return false;
+      if (outcomeFilter !== 'all' && r.outcome !== outcomeFilter) return false;
+      const d = r.timestamp_iso.slice(0, 10);
+      if (fromDate && d < fromDate) return false;
+      if (toDate && d > toDate) return false;
+      return true;
+    });
+  }, [activity, search, merchantFilter, assistantFilter, outcomeFilter, fromDate, toDate]);
+
+  const handleLookup = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const id = lookupTxId.trim();
+    if (!id) return;
+    setLookupBusy(true);
+    setLookupError(null);
+    try {
+      const att = await paymentService.getPaymentAttempt(id);
+      const rec = mapPaymentAttemptToActivity(att);
+      addLookedUpActivity(rec);
+      navigate(rec.decision === 'BLOCK' ? `/security-block/${rec.tx_id}` : `/activity/${rec.tx_id}`);
+    } catch (err) {
+      setLookupError(err instanceof Error ? err.message : 'Transaction not found.');
+    } finally {
+      setLookupBusy(false);
+    }
+  };
+
+  return (
+    <div className="flex flex-col gap-space-6">
+      <PageHeader
+        title="Activity"
+        description="Recorded AI-initiated payment attempts across your Missions and assistants."
+        actions={
+          <Button variant="secondary" onClick={() => setExportOpen(true)}>
+            <FileArchive className="w-4 h-4 text-primary" aria-hidden="true" />
+            <span>Export evidence</span>
+          </Button>
+        }
+      />
+
+      {mode === 'live' && (
+        <div className="bg-surface-container border border-outline-variant rounded-lg p-space-4 flex flex-col sm:flex-row sm:items-end justify-between gap-space-4">
+          <div className="min-w-0">
+            <p className="font-label text-label-md text-on-surface">Look up a payment by Transaction ID</p>
+            <p className="font-body text-body-sm text-on-surface-variant">
+              Bulk listing (GET /v1/payments) is not yet exposed by the gateway; inspect any transaction via GET /v1/payments/{'{tx_id}'}.
+            </p>
+          </div>
+          <form onSubmit={handleLookup} className="flex items-center gap-space-2 shrink-0">
+            <input
+              type="text"
+              value={lookupTxId}
+              onChange={(e) => setLookupTxId(e.target.value)}
+              placeholder="TX_ID..."
+              aria-label="Transaction ID lookup"
+              className="px-space-3 py-space-2 rounded border border-outline bg-surface-container font-mono text-mono-sm text-on-surface focus:border-primary focus:ring-primary w-48"
+            />
+            <Button type="submit" variant="primary" size="sm" disabled={lookupBusy}>
+              {lookupBusy ? 'Checking...' : 'Look up'}
+            </Button>
+          </form>
+        </div>
+      )}
+
+      {lookupError && <ErrorBanner message={lookupError} />}
+
+      {/* Search & Filter Controls */}
+      <section aria-label="Search and filter activity" className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-[1.4fr_1fr_1fr_1fr_1fr_1fr] gap-space-3">
+        <div className="relative">
+          <Search className="w-4 h-4 text-on-surface-variant absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" aria-hidden="true" />
+          <input
+            type="search"
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+            placeholder="Search merchant or reference"
+            aria-label="Search merchant or transaction reference"
+            className="w-full pl-9 pr-space-3 py-space-2 rounded border border-outline bg-surface-container text-body-sm text-on-surface focus:border-primary focus:ring-primary"
+          />
+        </div>
+
+        <input
+          type="date"
+          value={fromDate}
+          onChange={(e) => setFromDate(e.target.value)}
+          aria-label="Filter from date"
+          className="w-full px-space-3 py-space-2 rounded border border-outline bg-surface-container font-mono text-mono-sm text-on-surface focus:border-primary focus:ring-primary"
+        />
+        <input
+          type="date"
+          value={toDate}
+          onChange={(e) => setToDate(e.target.value)}
+          aria-label="Filter to date"
+          className="w-full px-space-3 py-space-2 rounded border border-outline bg-surface-container font-mono text-mono-sm text-on-surface focus:border-primary focus:ring-primary"
+        />
+
+        <select
+          value={assistantFilter}
+          onChange={(e) => setAssistantFilter(e.target.value)}
+          aria-label="Filter by AI assistant"
+          className="w-full px-space-3 py-space-2 rounded border border-outline bg-surface-container text-body-sm text-on-surface focus:border-primary focus:ring-primary"
+        >
+          <option value="all">All assistants</option>
+          {assistantOptions.map((a) => (
+            <option key={a} value={a}>{a}</option>
+          ))}
+        </select>
+
+        <select
+          value={merchantFilter}
+          onChange={(e) => setMerchantFilter(e.target.value)}
+          aria-label="Filter by merchant"
+          className="w-full px-space-3 py-space-2 rounded border border-outline bg-surface-container text-body-sm text-on-surface focus:border-primary focus:ring-primary"
+        >
+          <option value="all">All merchants</option>
+          {merchantOptions.map((m) => (
+            <option key={m} value={m}>{m}</option>
+          ))}
+        </select>
+
+        <select
+          value={outcomeFilter}
+          onChange={(e) => setOutcomeFilter(e.target.value)}
+          aria-label="Filter by payment outcome"
+          className="w-full px-space-3 py-space-2 rounded border border-outline bg-surface-container text-body-sm text-on-surface focus:border-primary focus:ring-primary"
+        >
+          <option value="all">All outcomes</option>
+          <option value="completed">Completed</option>
+          <option value="awaiting">Pending</option>
+          <option value="cancelled">Cancelled</option>
+          <option value="blocked">Blocked</option>
+          <option value="failed">Failed</option>
+        </select>
+      </section>
+
+      {/* Rows */}
+      {filtered.length === 0 ? (
+        <EmptyState
+          title="No matching activity"
+          description="No payment attempts match your current date range and filters."
+        />
+      ) : (
+        <section aria-label="Payment attempts" className="bg-surface-container border border-outline-variant rounded-lg overflow-hidden">
+          <div className="hidden lg:grid lg:grid-cols-[2fr_1.2fr_1.1fr_0.9fr_1.1fr_1.25fr_24px] gap-space-4 px-space-6 py-space-3 border-b border-outline-variant bg-surface-container-low items-center">
+            <span className="font-label text-label-sm uppercase text-on-surface-variant">Merchant</span>
+            <span className="font-label text-label-sm uppercase text-on-surface-variant">AI assistant</span>
+            <span className="font-label text-label-sm uppercase text-on-surface-variant">Mission</span>
+            <span className="font-label text-label-sm uppercase text-on-surface-variant">Amount</span>
+            <span className="font-label text-label-sm uppercase text-on-surface-variant">Date &amp; time</span>
+            <span className="font-label text-label-sm uppercase text-on-surface-variant">Outcome</span>
+            <span className="sr-only">Open</span>
+          </div>
+
+          <div className="divide-y divide-outline-variant">
+            {filtered.map((r) => {
+              const target =
+                r.outcome === 'blocked'
+                  ? `/security-block/${r.tx_id}`
+                  : r.outcome === 'awaiting' && r.decision === 'ASK_USER'
+                    ? `/decisions/${r.tx_id}`
+                    : `/activity/${r.tx_id}`;
+              const isWarning = r.outcome === 'awaiting' && r.decision === 'ASK_USER';
+              const isCritical = r.outcome === 'blocked' || r.backend_state === 'UNKNOWN';
+
+              return (
+                <Link
+                  key={r.tx_id}
+                  to={target}
+                  className={cn(
+                    'group block px-space-6 py-space-4 transition-colors duration-state-change',
+                    isWarning && 'bg-warning-container/20 hover:bg-warning-container/35',
+                    isCritical && r.outcome === 'blocked' && 'bg-critical-container/20 hover:bg-critical-container/35',
+                    !isWarning && !(isCritical && r.outcome === 'blocked') && 'hover:bg-surface-container-low',
+                  )}
+                >
+                  <div className="grid grid-cols-1 lg:grid-cols-[2fr_1.2fr_1.1fr_0.9fr_1.1fr_1.25fr_24px] gap-space-2 lg:gap-space-4 lg:items-center">
+                    <div className="flex items-center justify-between lg:justify-start gap-space-3">
+                      <div className="min-w-0">
+                        <p className="font-title text-title-md text-on-surface">{r.merchant_name}</p>
+                        <p className="font-mono text-mono-sm text-on-surface-variant tabular-nums">{r.reference}</p>
+                      </div>
+                      <span className="lg:hidden font-mono text-mono-md text-on-surface tabular-nums">
+                        {formatPaiseINR(r.requested_amount_paise)}
+                      </span>
+                    </div>
+
+                    <span className="font-body text-body-sm text-on-surface">{r.agent_name}</span>
+                    <span className="font-body text-body-sm text-on-surface-variant">{r.mission_name}</span>
+                    <span className="hidden lg:block font-mono text-mono-md text-on-surface tabular-nums">
+                      {formatPaiseINR(r.requested_amount_paise)}
+                    </span>
+                    <span className="font-mono text-mono-sm text-on-surface-variant tabular-nums">
+                      {formatShortTimeIST(r.timestamp_iso)}
+                    </span>
+                    <div className="flex items-center justify-between lg:justify-start">
+                      {r.outcome === 'blocked' ? (
+                        <StatusBadge tone="critical">Blocked</StatusBadge>
+                      ) : r.outcome === 'awaiting' && r.decision === 'ASK_USER' ? (
+                        <StatusBadge tone="warning">Pending decision</StatusBadge>
+                      ) : r.backend_state === 'UNKNOWN' ? (
+                        <StatusBadge tone="warning">Unknown / reconcile</StatusBadge>
+                      ) : r.outcome === 'completed' ? (
+                        <StatusBadge tone="quiet">Completed</StatusBadge>
+                      ) : r.outcome === 'cancelled' ? (
+                        <StatusBadge tone="neutral">Cancelled</StatusBadge>
+                      ) : r.outcome === 'failed' ? (
+                        <StatusBadge tone="critical">Failed</StatusBadge>
+                      ) : (
+                        <StatusBadge tone="teal">Authorized</StatusBadge>
+                      )}
+                      <ChevronRight className="lg:hidden w-4 h-4 text-on-surface-variant" aria-hidden="true" />
+                    </div>
+                    <ChevronRight className="hidden lg:block w-4 h-4 text-on-surface-variant group-hover:text-on-surface" aria-hidden="true" />
+                  </div>
+                </Link>
+              );
+            })}
+          </div>
+        </section>
+      )}
+
+      <ExportEvidenceModal
+        open={exportOpen}
+        defaultFromDate={fromDate}
+        defaultToDate={toDate}
+        filters={{
+          search,
+          merchant: merchantFilter,
+          assistant: assistantFilter,
+          outcome: outcomeFilter,
+        }}
+        onClose={() => setExportOpen(false)}
+      />
+    </div>
+  );
+};
