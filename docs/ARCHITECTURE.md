@@ -118,6 +118,19 @@ Transport: local subprocess invocation (`<python> -m payguard_ap2.cli verify-std
 
 `AuthorizationEngine` stores Mission spend/quantity ledgers, idempotency entries, velocity windows, consumed AP2 Payment Mandate leaf hashes, and permit lifecycle states (`Issued`, `SentToProvider`, `AuthorizedAtProvider`, etc.) in memory. Spawning a fresh `payguard evaluate` process per HTTP request would reset all of those protections on every call. The Go gateway therefore owns a single persistent `payguard worker` child process over NDJSON stdin/stdout and **refuses to silently restart it** on failure (returning `503 WORKER_UNAVAILABLE` instead).
 
+### Phase 2.1 Runtime Lifecycle & Release Packaging
+
+- **Trusted AP2 merchant public keys**: `config/trusted_merchants.json` (synthetic prototype EC P-256 public JWKs only; SHA-256 recorded in `manifest.json`) is loaded into the Rust merchant registry at worker startup. Private key field `"d"` is rejected. Merchants missing a trust anchor fail closed (`BLOCK`, `AP2_VERIFICATION_FAILED`) on AP2 authorization; incoming bundles can never supply their own trust anchor.
+- **OS-native orphan-process prevention & narrow startup race**:
+  - Windows (`gateway/internal/worker/proc_windows.go`): pre-creates a Job Object with `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` before `cmd.Start()` and assigns the Rust worker immediately after `cmd.Start()`. Force-killing or crashing the Go gateway causes the Windows kernel to terminate the worker automatically. *Limitation*: because Go's `os/exec` does not expose `CREATE_SUSPENDED`/`hThread`, a narrow sub-millisecond window exists between `CreateProcessW` and `AssignProcessToJobObject`.
+  - Linux (`gateway/internal/worker/proc_linux.go`): configures `Setpgid: true` and `Pdeathsig: SIGKILL` (verified via cross-compilation only).
+  - Other Unix / macOS (`gateway/internal/worker/proc_unix.go`): configures `Setpgid: true` process-group kill + stdin EOF exit (verified via cross-compilation only).
+- **Bounded shutdown & no silent restart**: `Client` uses a single background `cmd.Wait()` goroutine, closes `stdin` on shutdown, waits up to `shutdownTimeout`, and escalates to `terminateTree`. Crashed/failed workers return `503 WORKER_UNAVAILABLE` until explicit operator restart.
+- **Loopback default**: Binds strictly to `127.0.0.1:8080` by default; non-loopback binds emit a warning and fail closed unless `PAYGUARD_ALLOW_EXTERNAL_BIND=true` / `--allow-external-bind` is explicitly passed.
+- **Python AP2 optionality**: Non-AP2 transactions run without launching Python; AP2 requests fail closed (`BLOCK`, `AP2_VERIFICATION_FAILED`) if `PAYGUARD_PYTHON_BIN` or the local AP2 venv is absent.
+- **Local graceful background shutdown**: On Windows, `payguard-gateway.exe` creates a logon-session-scoped Win32 named event (`Local\PAYGUARD_SHUTDOWN_<PID>`), with zero network exposure or HTTP shutdown endpoint. Both `Ctrl+C` and `stop-payguard.ps1` run the same graceful HTTP drain + Rust worker stdin-EOF exit sequence, escalating to `Stop-Process -Force` only on timeout.
+- **Release & source archives**: `scripts/package_release.ps1` emits standalone `dist/PAYGUARD/` (`8.70 MB` extracted, `3.59 MB` ZIP); `scripts/package_source.ps1` emits clean `dist/PAYGUARD-source.zip` (`0.78 MB` extracted, `0.25 MB` ZIP) excluding `target/`, `dist/`, `.git/`, `.venv/`, and caches.
+
 ### Phase 2 Prototype Limitations
 
 - **Not universal interception**: Payment tools must be exposed to the AI agent exclusively through the PAYGUARD gateway; arbitrary external AI apps making direct network calls are not intercepted.

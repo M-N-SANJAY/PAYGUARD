@@ -1,4 +1,4 @@
-# PAYGUARD — Phase 1 & Phase 2 Authorization Foundation and Interception Gateway
+# PAYGUARD — Phase 1, Phase 2 & Phase 2.1 Authorization Foundation and Gateway
 
 **PAYGUARD** is a security and deterministic authorization layer for AI-initiated payments.
 
@@ -6,9 +6,10 @@ The AI agent is treated as **untrusted**. Every payment request submitted by an 
 
 What is implemented:
 - **Rust Authorization Core (`crates/payguard-core`)**: Frozen Phase 1 deterministic rules engine enforcing Rules 1–10 using integer minor-unit arithmetic (paise for INR; floating-point arithmetic is forbidden), merchant/domain/payee verification, mission limits, idempotency, bound single-use approvals, velocity limits, permit lifecycle checks (`Issued -> SentToProvider -> AuthorizedAtProvider -> Captured`), and independent AP2 evidence re-validation.
-- **Python AP2 Verification Adapter (`python/payguard_ap2`)**: Official AP2 SDK integration (`google-agentic-commerce/AP2`, pinned commit `e1ea56db72a6385bce3e5c1112b3a56ce60acb43`, AP2 spec `v0.2`) handling SD-JWT/dSD-JWT chains, Direct & Autonomous mandates, merchant-signed `checkout_jwt` verification, mandate linkage, agent key binding, and receipts.
-- **CLI & Persistent Rust Worker (`crates/payguard-cli`)**: Terminal interface (`payguard`) for inspecting Missions/Merchants, evaluating scenarios, running the 22-test security suite, and running the Phase 2 persistent NDJSON worker (`payguard worker`) that preserves engine state across requests.
-- **Go Agent Registration & Interception Gateway (`gateway/`)**: Zero-dependency Go stdlib HTTP gateway exposing admin-only agent registration, Mission-bound `payments:create` capability grants/revocation, payment authorization routing, and dispatch routed exclusively through the persistent Rust worker.
+- **Python AP2 Verification Adapter (`python/payguard_ap2`)**: Official AP2 SDK integration (`google-agentic-commerce/AP2`, pinned commit `e1ea56db72a6385bce3e5c1112b3a56ce60acb43`, AP2 spec `v0.2`) handling SD-JWT/dSD-JWT chains, Direct & Autonomous mandates, merchant-signed `checkout_jwt` verification, mandate linkage, agent key binding, and receipts. Required **only** for AP2 transactions; non-AP2 transactions work without Python installed.
+- **CLI & Persistent Rust Worker (`crates/payguard-cli`)**: Terminal interface (`payguard`) for inspecting Missions/Merchants, evaluating scenarios, running the 22-test security suite, and running the persistent NDJSON worker (`payguard worker`) with OS PID reporting and clean EOF exit.
+- **Go Agent Registration & Interception Gateway (`gateway/`)**: Zero-dependency Go stdlib HTTP gateway exposing admin-only agent registration, Mission-bound `payments:create` capability grants/revocation, payment authorization routing, dispatch routed exclusively through the persistent Rust worker, loopback-by-default binding, bounded graceful shutdown, and OS-native worker cleanup (Windows Job Object / Linux `Pdeathsig` / Unix process groups).
+- **Clean Release & Source Packaging (`packaging/`, `scripts/package_release.ps1`, `scripts/package_source.ps1`)**: Produces a self-contained `dist/PAYGUARD/` folder (`8.70 MB` extracted, incl. `config/trusted_merchants.json` public-key trust anchors), `dist/PAYGUARD-release-windows-amd64.zip` (`3.59 MB` compressed), and a clean source-only `dist/PAYGUARD-source.zip` (`0.25 MB` compressed) with zero `target/`, `dist/`, `.git/`, `.venv/`, debug symbols, or caches.
 
 > **Important Scope Boundary**: PAYGUARD is a **prototype-only** local authorization foundation. It contains **no** PostgreSQL database, Redis, Kafka, frontend/PWA, Tazama/Jube, or real payment gateway/UPI/card integration. It does **not** universally intercept arbitrary external AI applications — it enforces control where payment tools are exposed exclusively through the PAYGUARD gateway. All state is in-memory and resets on process restart.
 
@@ -63,9 +64,17 @@ PAYGUARD/
 │   ├── AP2_INTEGRATION.md
 │   ├── SECURITY_INVARIANTS.md
 │   └── TEST_REPORT.md
+└── packaging/
+    ├── config/.env.example
+    ├── docs/
+    ├── python/
+    └── scripts/
 └── scripts/
     ├── demo_gateway.ps1
-    └── run_all_checks.ps1
+    ├── package_release.ps1
+    ├── package_source.ps1
+    ├── run_all_checks.ps1
+    └── test_packaged_release.ps1
 ```
 
 ## Quickstart (Windows PowerShell)
@@ -100,4 +109,27 @@ powershell -ExecutionPolicy Bypass -File scripts/demo_gateway.ps1
 
 # 6. Run all checks (Rust, Go gateway, Python, E2E, and CLI security suite)
 powershell -ExecutionPolicy Bypass -File scripts/run_all_checks.ps1
+
+# 7. Build clean standalone release package (dist/PAYGUARD & ZIP)
+powershell -ExecutionPolicy Bypass -File scripts/package_release.ps1
+
+# 8. Build clean source-only archive (dist/PAYGUARD-source.zip)
+powershell -ExecutionPolicy Bypass -File scripts/package_source.ps1
+
+# 9. Verify the actual packaged runtime (non-AP2, AP2 valid/substituted/missing-anchor, graceful stop)
+powershell -ExecutionPolicy Bypass -File scripts/test_packaged_release.ps1
 ```
+
+## Size Distinctions (Measured on Windows amd64)
+
+| Category | Size | Notes |
+|---|---|---|
+| Clean source-only archive (`dist/PAYGUARD-source.zip`) | `0.25 MB` (`257,428` B) | Extracted source: `0.77 MB` (`811,915` B); excludes `target/`, `dist/`, `.git/`, `.venv/`, caches |
+| Rust debug cache (`target/debug`) | `557.89 MB` | Dev build artifacts; **never** shipped |
+| Rust release cache (`target/release`) | `157.75 MB` | Intermediate build cache; **never** shipped |
+| Dev Python venv (`.venv`) | `57.53 MB` | Development environment; **never** shipped |
+| Stripped release Rust binary (`payguard.exe`) | `1.49 MB` (`1,564,160` B) | `opt-level = "s"`, thin LTO, stripped |
+| Stripped release Go binary (`payguard-gateway.exe`) | `7.02 MB` (`7,361,024` B) | `-trimpath -ldflags="-s -w"`, stdlib only |
+| Extracted release (`dist/PAYGUARD`) | `8.70 MB` (`9,119,573` B) | Runtime files + `config/trusted_merchants.json` + `manifest.json` |
+| Release ZIP (`dist/PAYGUARD-release-windows-amd64.zip`) | `3.59 MB` (`3,767,408` B) | Compressed handoff archive |
+| Runtime working-set memory (idle / post-tx) | `8.76 / 9.27 MB` (Go), `3.64 / 4.26 MB` (Rust) | Measured on packaged release without Python |

@@ -18,7 +18,9 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 use clap::ValueEnum;
-use payguard_core::fixtures::{build_runtime_engine_with_python_ap2, AGENT_001_ID};
+use payguard_core::fixtures::{
+    build_runtime_engine_with_python_ap2, load_trusted_merchant_keys_from_file, AGENT_001_ID,
+};
 use payguard_core::{
     trusted_system_unix_ts, AgentCredential, AgentRegistry, AuthorizationPermit,
     AuthorizationRequest, AuthorizationResponse, Decision, ExecutionResult, MissionStatus,
@@ -158,6 +160,7 @@ impl WorkerResponse {
 #[derive(Debug, Serialize)]
 struct WorkerHealthPayload {
     status: &'static str,
+    pid: u32,
     worker_instance_id: String,
     started_at_unix_ts: i64,
     requests_processed: u64,
@@ -224,7 +227,11 @@ fn write_response(stdout: &mut impl Write, resp: &WorkerResponse) -> io::Result<
     stdout.flush()
 }
 
-pub fn run_worker(workspace_root: PathBuf, provider_mode: WorkerProviderMode) -> ExitCode {
+pub fn run_worker(
+    workspace_root: PathBuf,
+    provider_mode: WorkerProviderMode,
+    trusted_merchants_file: Option<PathBuf>,
+) -> ExitCode {
     let started_at_unix_ts = match trusted_system_unix_ts() {
         Ok(ts) => ts,
         Err(code) => {
@@ -240,6 +247,49 @@ pub fn run_worker(workspace_root: PathBuf, provider_mode: WorkerProviderMode) ->
         .agents
         .get(AGENT_001_ID)
         .and_then(|rec| rec.ap2_public_jwk.clone());
+
+    // Explicitly configured trusted merchants file (flag or env var) MUST load cleanly or fail startup.
+    let explicit_merchants_path = trusted_merchants_file.or_else(|| {
+        std::env::var("PAYGUARD_TRUSTED_MERCHANTS_FILE")
+            .ok()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .map(PathBuf::from)
+    });
+    if let Some(path) = explicit_merchants_path {
+        match load_trusted_merchant_keys_from_file(&mut engine, &path) {
+            Ok(count) => eprintln!(
+                "payguard-worker: loaded {count} trusted merchant public key(s) from '{}'",
+                path.display()
+            ),
+            Err(err) => {
+                eprintln!("payguard-worker: FATAL {err}");
+                return ExitCode::from(1);
+            }
+        }
+    } else {
+        for rel in [
+            std::path::Path::new("config").join("trusted_merchants.json"),
+            std::path::Path::new("packaging")
+                .join("config")
+                .join("trusted_merchants.json"),
+        ] {
+            let candidate = workspace_root.join(rel);
+            if candidate.is_file() {
+                match load_trusted_merchant_keys_from_file(&mut engine, &candidate) {
+                    Ok(count) => eprintln!(
+                        "payguard-worker: loaded {count} trusted merchant public key(s) from '{}'",
+                        candidate.display()
+                    ),
+                    Err(err) => {
+                        eprintln!("payguard-worker: FATAL {err}");
+                        return ExitCode::from(1);
+                    }
+                }
+                break;
+            }
+        }
+    }
 
     // Wipe preloaded Phase 1 test agents so no hardcoded credentials work in worker mode.
     engine.agents = AgentRegistry::new(random_32_byte_key());
@@ -319,6 +369,7 @@ pub fn run_worker(workspace_root: PathBuf, provider_mode: WorkerProviderMode) ->
                     error_message: None,
                     health: Some(WorkerHealthPayload {
                         status: "ok",
+                        pid: std::process::id(),
                         worker_instance_id: worker_instance_id.clone(),
                         started_at_unix_ts,
                         requests_processed,

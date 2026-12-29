@@ -1,0 +1,14 @@
+# PAYGUARD Python AP2 Verification Adapter — Runtime Requirements
+#
+# Python >= 3.11 is required ONLY when verifying AP2 cryptographic mandates.
+# Ordinary non-AP2 transactions work without Python installed.
+# If an AP2 bundle is submitted while Python/AP2 is unavailable, PAYGUARD fails closed (BLOCK).
+#
+# Recommended reproducible installation using uv (pinned lockfile included in python/uv.lock):
+#   powershell -ExecutionPolicy Bypass -File .\python\setup-python.ps1
+#
+# Pinned upstream official AP2 SDK dependency:
+ap2 @ git+https://github.com/google-agentic-commerce/AP2.git@e1ea56db72a6385bce3e5c1112b3a56ce60acb43
+
+# Local adapter package (present in python/payguard_ap2/):
+.

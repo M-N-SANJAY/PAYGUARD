@@ -1,7 +1,7 @@
-# PAYGUARD Phase 1 & Phase 2 Test Report
+# PAYGUARD Phase 1, Phase 2 & Phase 2.1 Final Test Report
 
 - **Date**: 2026-12-29
-- **Status**: **Prototype-only** local authorization foundation & interception gateway (not production-ready, not security-certified, no real payment rails)
+- **Status**: **Prototype-only** local authorization foundation, interception gateway, standalone release package, and clean source archive (not production-ready, not security-certified, no real payment rails)
 - **Platform**: Windows (`Microsoft Windows NT 10.0.19045.0`), PowerShell 5.1
 - **Rust Toolchain**: `rustc 1.101.0 (4fe83d837 2026-12-22)`, `cargo 1.101.0 (6b5fa4792 2026-12-16)` (`stable-x86_64-pc-windows-msvc`)
 - **Go Toolchain**: `go1.27.5 windows/amd64` (stdlib only; zero external Go dependencies)
@@ -10,22 +10,52 @@
 
 ## Summary of Executed Checks
 
-Executed via `.\scripts\run_all_checks.ps1` and `.\scripts\demo_gateway.ps1` (exit code `0`):
-
 | Check | Command | Result | Details |
 |---|---|---|---|
 | Rust Formatting | `cargo fmt --all -- --check` | **PASS** | Exit 0, zero formatting diffs |
 | Rust Lint | `cargo clippy --workspace --all-targets -- -D warnings` | **PASS** | Exit 0, 0 warnings, 0 errors (`#![forbid(unsafe_code)]`, `#![deny(clippy::float_arithmetic)]`) |
 | Rust Build | `cargo build --workspace` | **PASS** | Exit 0 |
-| Rust Tests | `cargo test --workspace` | **PASS** | **29/29 test functions passed** (`rules_unit_tests`: 23, `randomized_seq`: 1 [500 sequences], `security_suite`: 1 [22/22 checks], `cli_tests`: 3, `worker_tests`: 1) |
+| Rust Tests | `cargo test --workspace` | **PASS** | **30/30 test functions passed** (`rules_unit_tests`: 24 incl. `regression_ap2_merchant_trust_anchor_fail_closed_and_loader`, `randomized_seq`: 1 [500 sequences], `security_suite`: 1 [22/22 checks], `cli_tests`: 3, `worker_tests`: 1) |
 | Go Formatting | `gofmt -l gateway` | **PASS** | Exit 0, empty output |
 | Go Vet | `go vet ./...` (in `gateway/`) | **PASS** | Exit 0, 0 issues |
-| Go Gateway Tests | `go test -v ./...` (in `gateway/`) | **PASS** | **16/16 tests (+5 subtests) passed** (`16.579s` uncached; cached on script rerun) |
+| Go Server Tests | `go test -v ./internal/server` | **PASS** | **16/16 tests (+5 subtests) passed** (`9.421s`) |
+| Go Worker Lifecycle Tests | `go test -v ./internal/worker` | **PASS** | **5/5 lifecycle tests + helper passed** (`13.276s`), incl. `TestUnexpectedGatewayForceKillTerminatesRustWorker` (`4.19s`) & `TestGracefulBackgroundShutdownViaLocalEvent` (`3.22s`) |
+| Go Cross-Compile (Linux) | `GOOS=linux GOARCH=amd64 go build ./...` | **PASS** | Exit 0 (compile-only; **not executed on Linux**) |
+| Go Cross-Compile (macOS) | `GOOS=darwin GOARCH=amd64 go build ./...` | **PASS** | Exit 0 (compile-only; **not executed on macOS**) |
 | Python Formatting | `uv run ruff format --check python integration_tests` | **PASS** | Exit 0, 9 files already formatted |
 | Python Lint | `uv run ruff check python integration_tests` | **PASS** | Exit 0, all checks passed |
-| Python Unit + E2E | `uv run pytest python/tests integration_tests -v` | **PASS** | **37/37 passed in 12.81s** (AP2 unit: 21, IPC contract: 7, Rust–Python E2E: 9) |
+| Python Unit + E2E | `uv run pytest python/tests integration_tests -v` | **PASS** | **37/37 passed in 7.91s** (AP2 unit: 21, IPC contract: 7, Rust–Python E2E: 9) |
 | CLI Security Suite | `cargo run -p payguard-cli -- test` | **PASS** | Exit 0, **22/22 passed, 0 failed** |
-| Gateway Demo Script | `powershell -ExecutionPolicy Bypass -File scripts/demo_gateway.ps1` | **PASS** | Exit 0; `ALLOW`, `ASK_USER`, `PROVIDER_AUTHORIZED` (`provider_calls=1`), over-budget `BLOCK`, revoke, post-revoke `403 CAPABILITY_REVOKED`, clean worker exit |
+| Release Packaging | `.\scripts\package_release.ps1` | **PASS** | Exit 0; `dist/PAYGUARD` (`8.70 MB`), ZIP (`3.59 MB`), incl. `config/trusted_merchants.json` SHA-256 in `manifest.json`, zero private keys, zero forbidden artifacts |
+| Source Packaging | `.\scripts\package_source.ps1` | **PASS** | Exit 0; `dist/PAYGUARD-source.zip` (`0.25 MB` compressed / `0.77 MB` extracted), zero `target/`, `dist/`, `.git/`, `.venv/`, caches |
+| Packaged Release Suites A/B/C | `.\scripts\test_packaged_release.ps1` | **PASS** | Exit 0: non-AP2 `ALLOW`+dispatch w/o Python; AP2 w/o Python `BLOCK`; standalone `setup-python.ps1` installed 20 pkgs cleanly; valid AP2 `ALLOW (ap2_verified=true)`; substituted merchant key `BLOCK`; missing trust anchor (`MERCHANT_FLIPKART`) `BLOCK`; graceful background & foreground shutdown (`ExitCode=0`, worker EOF exit, zero stray processes) |
+
+## Phase 2.1 Final Measurements (Windows amd64)
+
+| Metric | Measured Size | Category |
+|---|---|---|
+| Clean source archive extracted | `811,915` B (`0.77 MB`) | Source only (no `target/`, `dist/`, `.git/`, `.venv/`, caches) |
+| `dist/PAYGUARD-source.zip` | `257,428` B (`0.25 MB`) | Compressed clean source archive |
+| `.git` | `276,953` B (`0.26 MB`) | Version control history (excluded from release & source ZIP) |
+| `.pytest_cache` + `.ruff_cache` | `4,818` B (`0.00 MB`) | Dev caches (excluded from release & source ZIP) |
+| `.venv` | `60,328,675` B (`57.53 MB`) | Dev Python venv (excluded from release & source ZIP) |
+| `target/debug` | `584,992,011` B (`557.89 MB`) | Debug build cache (excluded from release & source ZIP) |
+| `target/release` | `165,414,858` B (`157.75 MB`) | Release build cache (excluded from release & source ZIP) |
+| `payguard.exe` (release, stripped) | `1,564,160` B (`1.49 MB`) | Release Rust binary (`opt-level = "s"`, thin LTO, stripped) |
+| `payguard-gateway.exe` (release, stripped) | `7,361,024` B (`7.02 MB`) | Release Go binary (`-trimpath -ldflags="-s -w"`, stdlib only) |
+| `dist/PAYGUARD` (extracted) | `9,119,573` B (`8.70 MB`) | Self-contained release deployment directory |
+| `dist/PAYGUARD-release-windows-amd64.zip` | `3,767,408` B (`3.59 MB`) | Compressed handoff archive |
+| Runtime memory (idle, no Python) | Go WS `8.76 MB` (Priv `46.10 MB`), Rust WS `3.64 MB` (Priv `0.66 MB`) | Live working set |
+| Runtime memory (post-tx, no Python) | Go WS `9.27 MB` (Priv `46.51 MB`), Rust WS `4.26 MB` (Priv `0.82 MB`) | Live working set |
+
+## Worker Process Lifecycle Tests (`gateway/internal/worker/lifecycle_test.go`)
+- `TestGracefulShutdownClosesRustWorker` — **PASS** (`1.41s`; verifies `Health().PID == client.WorkerPID()`, closes stdin, confirms worker process exits cleanly on Windows)
+- `TestWorkerCrashFailsClosedAndNeverSilentlyRestarts` — **PASS** (`0.02s`; kills worker externally, verifies 3 subsequent `Health()` calls all return `ErrWorkerUnavailable` and `WorkerPID()` never changes)
+- `TestBoundedShutdownDoesNotHang` — **PASS** (`1.19s`; child ignores stdin EOF, `Close()` with `400ms` timeout terminates child cleanly well under `3s`)
+- `TestUnexpectedGatewayForceKillTerminatesRustWorker` — **PASS** (`4.19s`; force-kills real `payguard-gateway.exe` via `TerminateProcess`, confirms Windows Job Object terminates its Rust worker PID within `3s`)
+- `TestGracefulBackgroundShutdownViaLocalEvent` — **PASS** (`3.22s`; signals `Local\PAYGUARD_SHUTDOWN_<PID>` via PowerShell `EventWaitHandle`, confirms clean `ExitCode == 0`, graceful HTTP drain log, `payguard-worker: exiting`, and worker PID gone)
+
+**Untested OS targets**: Linux (`proc_linux.go`) and macOS (`proc_unix.go`) were cross-compiled cleanly (`exit=0`) on Windows, but **not** executed on native Linux or macOS kernels.
 
 ## 22-Test Security Suite Results (`payguard test`)
 

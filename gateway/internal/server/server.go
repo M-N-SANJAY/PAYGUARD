@@ -7,6 +7,7 @@ import (
 	"io"
 	"log"
 	"net/http"
+	"os"
 	"strings"
 	"time"
 
@@ -187,6 +188,7 @@ func (s *Server) handleHealthz(w http.ResponseWriter, _ *http.Request) {
 	if err != nil {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]any{
 			"gateway_status": "degraded",
+			"gateway_pid":    os.Getpid(),
 			"worker_status":  "unavailable",
 			"error_code":     "WORKER_UNAVAILABLE",
 		})
@@ -194,6 +196,7 @@ func (s *Server) handleHealthz(w http.ResponseWriter, _ *http.Request) {
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"gateway_status": "ok",
+		"gateway_pid":    os.Getpid(),
 		"worker_status":  health.Status,
 		"worker":         health,
 	})

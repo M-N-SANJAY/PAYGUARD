@@ -308,18 +308,20 @@ pub fn validate_ap2_response_and_claims(
         errors.push(ReasonCode::Ap2VerificationFailed);
     }
 
-    // 6. Independently cross-check merchant's trusted key in ap2_req if registered.
-    if let Some(reg_merchant_jwk) = &merchant.public_jwk {
-        match ap2_req.trusted_keys.merchant_public_jwk.as_ref() {
-            Some(supplied_jwk) => match (
-                canonical_ec_jwk_fingerprint(reg_merchant_jwk),
-                canonical_ec_jwk_fingerprint(supplied_jwk),
-            ) {
-                (Ok(a), Ok(b)) if a == b => {}
-                _ => errors.push(ReasonCode::AgentClaimMismatchWithVerifiedEvidence),
-            },
-            None => errors.push(ReasonCode::Ap2VerificationFailed),
-        }
+    // 6. Require a registered trusted merchant key and match it against ap2_req.
+    // Fail closed if either the trusted merchant anchor or supplied key is missing.
+    match (
+        &merchant.public_jwk,
+        ap2_req.trusted_keys.merchant_public_jwk.as_ref(),
+    ) {
+        (Some(reg_merchant_jwk), Some(supplied_jwk)) => match (
+            canonical_ec_jwk_fingerprint(reg_merchant_jwk),
+            canonical_ec_jwk_fingerprint(supplied_jwk),
+        ) {
+            (Ok(a), Ok(b)) if a == b => {}
+            _ => errors.push(ReasonCode::AgentClaimMismatchWithVerifiedEvidence),
+        },
+        _ => errors.push(ReasonCode::Ap2VerificationFailed),
     }
 
     // 7. Cross-check all transaction claims against verified AP2 evidence.

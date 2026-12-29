@@ -23,11 +23,13 @@ var ErrWorkerUnavailable = errors.New("rust authorization worker unavailable")
 
 // Config configures the persistent Rust authorization worker child process.
 type Config struct {
-	WorkerBin     string
-	WorkspaceRoot string
-	ProviderMode  string
-	CallTimeout   time.Duration
-	Stderr        io.Writer
+	WorkerBin       string
+	WorkspaceRoot   string
+	ProviderMode    string
+	PythonBin       string
+	CallTimeout     time.Duration
+	ShutdownTimeout time.Duration
+	Stderr          io.Writer
 }
 
 // LineItem matches payguard_core::domain::LineItem.
@@ -79,6 +81,7 @@ type RustAuthorizationRequest struct {
 // HealthPayload matches WorkerHealthPayload in crates/payguard-cli/src/worker.rs.
 type HealthPayload struct {
 	Status                string `json:"status"`
+	PID                   uint32 `json:"pid"`
 	WorkerInstanceID      string `json:"worker_instance_id"`
 	StartedAtUnixTS       int64  `json:"started_at_unix_ts"`
 	RequestsProcessed     uint64 `json:"requests_processed"`
@@ -223,17 +226,22 @@ type scanResult struct {
 // On transport failure or protocol corruption it marks itself failed and fails closed without
 // silently restarting the worker (which would wipe in-memory budgets and replay registries).
 type Client struct {
-	mu          sync.Mutex
-	cmd         *exec.Cmd
-	stdin       io.WriteCloser
-	scanner     *bufio.Scanner
-	callTimeout time.Duration
-	closed      bool
-	failed      bool
-	seq         atomic.Uint64
+	mu              sync.Mutex
+	cmd             *exec.Cmd
+	guard           *processGuard
+	stdin           io.WriteCloser
+	scanner         *bufio.Scanner
+	waitDone        chan struct{}
+	callTimeout     time.Duration
+	shutdownTimeout time.Duration
+	workerPID       int
+	closed          bool
+	failed          bool
+	seq             atomic.Uint64
 }
 
-// Start spawns the persistent Rust authorization worker child process.
+// Start spawns the persistent Rust authorization worker child process and attaches an
+// OS-native lifecycle guard (Windows Job Object / Linux Pdeathsig / Unix process group).
 func Start(cfg Config) (*Client, error) {
 	if strings.TrimSpace(cfg.WorkerBin) == "" {
 		return nil, errors.New("worker binary path must be non-empty")
@@ -253,34 +261,89 @@ func Start(cfg Config) (*Client, error) {
 	} else {
 		cmd.Stderr = os.Stderr
 	}
+	if pythonBin := strings.TrimSpace(cfg.PythonBin); pythonBin != "" {
+		env := make([]string, 0, len(os.Environ())+1)
+		for _, kv := range os.Environ() {
+			if !strings.HasPrefix(strings.ToUpper(kv), "PAYGUARD_PYTHON_BIN=") {
+				env = append(env, kv)
+			}
+		}
+		env = append(env, "PAYGUARD_PYTHON_BIN="+pythonBin)
+		cmd.Env = env
+	}
+
+	return startCommand(cmd, cfg.CallTimeout, cfg.ShutdownTimeout)
+}
+
+func startCommand(cmd *exec.Cmd, callTimeout, shutdownTimeout time.Duration) (*Client, error) {
+	configureProcess(cmd)
+
+	guard, err := prepareProcessGuard()
+	if err != nil {
+		return nil, fmt.Errorf("prepare process lifecycle guard: %w", err)
+	}
+
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
+		guard.close()
 		return nil, fmt.Errorf("worker stdin pipe: %w", err)
 	}
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
 		_ = stdin.Close()
+		guard.close()
 		return nil, fmt.Errorf("worker stdout pipe: %w", err)
 	}
 	if err := cmd.Start(); err != nil {
 		_ = stdin.Close()
+		guard.close()
 		return nil, fmt.Errorf("start rust worker: %w", err)
 	}
+
+	if err := guard.attach(cmd); err != nil {
+		_ = stdin.Close()
+		_ = cmd.Process.Kill()
+		_ = cmd.Wait()
+		guard.close()
+		return nil, fmt.Errorf("attach process lifecycle guard: %w", err)
+	}
+
+	waitDone := make(chan struct{})
+	go func() {
+		defer close(waitDone)
+		_ = cmd.Wait()
+	}()
 
 	scanner := bufio.NewScanner(stdout)
 	scanner.Buffer(make([]byte, 64*1024), 4*1024*1024)
 
-	timeout := cfg.CallTimeout
-	if timeout <= 0 {
-		timeout = 30 * time.Second
+	if callTimeout <= 0 {
+		callTimeout = 30 * time.Second
+	}
+	if shutdownTimeout <= 0 {
+		shutdownTimeout = 3 * time.Second
 	}
 
 	return &Client{
-		cmd:         cmd,
-		stdin:       stdin,
-		scanner:     scanner,
-		callTimeout: timeout,
+		cmd:             cmd,
+		guard:           guard,
+		stdin:           stdin,
+		scanner:         scanner,
+		waitDone:        waitDone,
+		callTimeout:     callTimeout,
+		shutdownTimeout: shutdownTimeout,
+		workerPID:       cmd.Process.Pid,
 	}, nil
+}
+
+// WorkerPID returns the OS process ID of the single persistent worker spawned at Start.
+func (c *Client) WorkerPID() int {
+	return c.workerPID
+}
+
+// WaitDone returns a channel closed once the underlying worker process has exited.
+func (c *Client) WaitDone() <-chan struct{} {
+	return c.waitDone
 }
 
 func (c *Client) nextRequestID(prefix string) string {
@@ -294,9 +357,20 @@ func (c *Client) failLocked() {
 		_ = c.stdin.Close()
 		c.stdin = nil
 	}
-	if c.cmd != nil && c.cmd.Process != nil {
+	if c.guard != nil {
+		c.guard.terminateTree(c.cmd)
+	} else if c.cmd != nil && c.cmd.Process != nil {
 		_ = c.cmd.Process.Kill()
-		_ = c.cmd.Wait()
+	}
+	if c.waitDone != nil {
+		select {
+		case <-c.waitDone:
+		case <-time.After(c.shutdownTimeout):
+		}
+	}
+	if c.guard != nil {
+		c.guard.close()
+		c.guard = nil
 	}
 }
 
@@ -481,7 +555,8 @@ func (c *Client) InspectMission(missionID string) (*MissionInspectPayload, error
 	return resp.Mission, nil
 }
 
-// Close cleanly shuts down the worker process by closing stdin and terminating if needed.
+// Close gracefully shuts down the worker by closing stdin, waiting up to shutdownTimeout,
+// and escalating to OS process-tree termination if it does not exit in time.
 func (c *Client) Close() error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -493,17 +568,24 @@ func (c *Client) Close() error {
 		_ = c.stdin.Close()
 		c.stdin = nil
 	}
-	if c.cmd != nil && c.cmd.Process != nil {
-		done := make(chan error, 1)
-		go func() {
-			done <- c.cmd.Wait()
-		}()
+	if c.waitDone != nil {
 		select {
-		case <-done:
-		case <-time.After(3 * time.Second):
-			_ = c.cmd.Process.Kill()
-			<-done
+		case <-c.waitDone:
+		case <-time.After(c.shutdownTimeout):
+			if c.guard != nil {
+				c.guard.terminateTree(c.cmd)
+			} else if c.cmd != nil && c.cmd.Process != nil {
+				_ = c.cmd.Process.Kill()
+			}
+			select {
+			case <-c.waitDone:
+			case <-time.After(2 * time.Second):
+			}
 		}
+	}
+	if c.guard != nil {
+		c.guard.close()
+		c.guard = nil
 	}
 	return nil
 }

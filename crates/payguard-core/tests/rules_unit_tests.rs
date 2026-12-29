@@ -1362,3 +1362,96 @@ fn regression_permit_expiry_one_second_before_expiry_succeeds() {
         Some(PermitState::Captured)
     );
 }
+
+#[test]
+fn regression_ap2_merchant_trust_anchor_fail_closed_and_loader() {
+    let cred = agent_001_credential();
+
+    // Case 1: Missing merchant.public_jwk in trusted registry MUST fail closed (BLOCK).
+    let stub_missing = stub_fixture("open_p~~leaf_m_miss.p.s~d1~", 100_000, BASE_EVAL_TS + 600);
+    let (mut e_missing, _) = engine_with_stub(&stub_missing);
+    if let Some(mut m) = e_missing.merchants.get(MERCHANT_AMAZON_IN).cloned() {
+        m.public_jwk = None;
+        e_missing.merchants.insert(m);
+    }
+    let res_missing = e_missing.evaluate_at(
+        &cred,
+        &stub_missing.build_request("AP2_M_MISS", "ID_AP2_M_MISS", Some(BASE_EVAL_TS)),
+        BASE_EVAL_TS,
+    );
+    assert_eq!(res_missing.decision, Decision::Block);
+    assert_eq!(res_missing.ap2_verified, Some(false));
+    assert!(res_missing
+        .reason_codes
+        .contains(&ReasonCode::Ap2VerificationFailed));
+    assert!(res_missing.permit.is_none());
+
+    // Case 2: Substituted merchant public key in incoming bundle MUST fail closed (BLOCK).
+    let stub_sub = stub_fixture("open_p~~leaf_m_sub.p.s~d1~", 100_000, BASE_EVAL_TS + 600);
+    let (mut e_sub, _) = engine_with_stub(&stub_sub);
+    let mut req_sub = stub_sub.build_request("AP2_M_SUB", "ID_AP2_M_SUB", Some(BASE_EVAL_TS));
+    req_sub
+        .ap2_bundle
+        .as_mut()
+        .unwrap()
+        .trusted_keys
+        .merchant_public_jwk = Some(serde_json::json!({
+        "kty": "EC",
+        "crv": "P-256",
+        "x": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+        "y": "fffffffffffffffffffffffffffffffffffffffffff"
+    }));
+    let res_sub = e_sub.evaluate_at(&cred, &req_sub, BASE_EVAL_TS);
+    assert_eq!(res_sub.decision, Decision::Block);
+    assert_eq!(res_sub.ap2_verified, Some(false));
+    assert!(res_sub
+        .reason_codes
+        .contains(&ReasonCode::AgentClaimMismatchWithVerifiedEvidence));
+    assert!(res_sub.permit.is_none());
+
+    // Case 3: Loader accepts packaging/config/trusted_merchants.json and rejects private keys.
+    let repo_root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .unwrap()
+        .parent()
+        .unwrap()
+        .to_path_buf();
+    let cfg_path = repo_root
+        .join("packaging")
+        .join("config")
+        .join("trusted_merchants.json");
+    let mut e_load = build_default_engine();
+    let loaded =
+        payguard_core::fixtures::load_trusted_merchant_keys_from_file(&mut e_load, &cfg_path)
+            .expect("trusted_merchants.json must load cleanly");
+    assert_eq!(loaded, 1);
+    assert!(e_load
+        .merchants
+        .get(MERCHANT_AMAZON_IN)
+        .and_then(|m| m.public_jwk.as_ref())
+        .is_some());
+
+    let bad_path = std::env::temp_dir().join(format!(
+        "payguard_bad_merchant_key_{}.json",
+        std::process::id()
+    ));
+    let bad_json = serde_json::json!({
+        "schema_version": "payguard.trusted_merchants.v1",
+        "trust_anchor_notice": "test",
+        "merchants": [{
+            "merchant_id": "MERCHANT_AMAZON_IN",
+            "display_name": "Amazon India",
+            "public_jwk": {
+                "kty": "EC",
+                "crv": "P-256",
+                "x": "q8CZI6EZZs-vBlaZ7J5_fqmV3QRRRjKSSLyU9cDj4iM",
+                "y": "qV9FW1WaCI0UxFiC3YbNFu5pBzoEFsCeLWixraq2FKQ",
+                "d": "should-be-rejected"
+            }
+        }]
+    });
+    std::fs::write(&bad_path, bad_json.to_string()).unwrap();
+    let err = payguard_core::fixtures::load_trusted_merchant_keys_from_file(&mut e_load, &bad_path);
+    let _ = std::fs::remove_file(&bad_path);
+    assert!(err.is_err(), "loader must reject private key field 'd'");
+}

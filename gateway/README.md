@@ -52,12 +52,45 @@ Supported operations: `health`, `register_agent`, `authorize`, `dispatch`, `insp
 - Malformed JSON, unknown ops, extra fields, and unsupported `contract_version` return `ok: false` without crashing the worker.
 - If the worker crashes, times out, or closes unexpectedly, the Go gateway **fails closed** (`503 WORKER_UNAVAILABLE`) and never silently restarts the worker (which would erase in-memory budget, idempotency, and AP2 replay state).
 
-## Startup, Demo & Shutdown
+## Configuration Variables
+
+- `PAYGUARD_ADMIN_TOKEN` — required non-empty admin bearer token (never logged; `start-payguard.ps1` generates an ephemeral token if unset).
+- `PAYGUARD_LISTEN_ADDR` — HTTP bind address, defaults strictly to `127.0.0.1:8080`. External binds warn and are refused unless `PAYGUARD_ALLOW_EXTERNAL_BIND=true`. (Legacy `PAYGUARD_GATEWAY_ADDR` is also accepted as a fallback.)
+- `PAYGUARD_WORKER_BIN` — optional path to `payguard.exe`; auto-discovers a sibling binary next to `payguard-gateway.exe` first.
+- `PAYGUARD_TRUSTED_MERCHANTS_FILE` — optional path to `trusted_merchants.json` (defaults to `<workspace_root>/config/trusted_merchants.json`, then `packaging/config/trusted_merchants.json`). Contains only public EC P-256 JWKs; private key field `"d"` is rejected at startup.
+- `PAYGUARD_PYTHON_BIN` — optional path to Python executable for AP2 verification. Non-AP2 transactions work without Python; AP2 requests fail closed if unavailable.
+- `PAYGUARD_PROVIDER_MODE` — `approve` (default), `decline`, or `timeout`.
+- `PAYGUARD_SHUTDOWN_TIMEOUT` — bounded graceful shutdown timeout (default `5s`).
+
+## Process Lifecycle Hardening (Phase 2.1)
+
+- **Normal shutdown (foreground & background)**: Foreground `Ctrl+C` (`SIGINT`/`SIGTERM`) and background `scripts/stop-payguard.ps1` (which signals the local logon-session-scoped Win32 event `Local\PAYGUARD_SHUTDOWN_<PID>`) both trigger the exact same graceful path: HTTP server drains active requests within `PAYGUARD_SHUTDOWN_TIMEOUT` (forcing close on deadline), then closes the Rust worker's `stdin`, waits up to `shutdownTimeout`, and escalates to OS process-tree termination if needed. `stop-payguard.ps1` falls back to `Stop-Process -Force` only if graceful shutdown times out or the event cannot be opened.
+- **Unexpected Go termination**:
+  - **Windows** (`proc_windows.go`): pre-creates a Win32 Job Object (`JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`) before `cmd.Start()` and assigns the Rust worker immediately after `cmd.Start()`. Even a `TerminateProcess` / force-kill / crash terminates the worker automatically. *Narrow startup limitation*: Go's `os/exec` does not expose `CREATE_SUSPENDED` / `hThread`, leaving a sub-millisecond window between `CreateProcessW` and `AssignProcessToJobObject`.
+  - **Linux** (`proc_linux.go`): `Setpgid: true` + `Pdeathsig: SIGKILL` (cross-compiled only; untested on native Linux kernel).
+  - **Other Unix / macOS** (`proc_unix.go`): `Setpgid: true` process-group termination on shutdown + stdin EOF exit (no kernel `Pdeathsig`; cross-compiled only; untested on native macOS).
+- **Worker crash**: fails closed with `503 WORKER_UNAVAILABLE` and never silently restarts (avoiding reset of in-memory budget, idempotency, and AP2 replay state).
+
+## Startup, Demo, Packaging & Shutdown
 
 ### Automated Demo (PowerShell)
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File scripts/demo_gateway.ps1
+```
+
+### Build Clean Release Package (`dist/PAYGUARD` & ZIP)
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts/package_release.ps1
+```
+
+Produces `dist/PAYGUARD/` (8.70 MB extracted: `payguard.exe` 1.49 MB + `payguard-gateway.exe` 7.02 MB + `config/trusted_merchants.json` + runtime config/scripts/docs/optional Python AP2 adapter + `manifest.json`) and `dist/PAYGUARD-release-windows-amd64.zip` (3.59 MB). Debug symbols, `target/`, `.venv/`, `.git/`, caches, and tests are strictly excluded.
+
+### Build Clean Source-Only Archive (`dist/PAYGUARD-source.zip`)
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts/package_source.ps1
 ```
 
 ### Manual Startup & Shutdown

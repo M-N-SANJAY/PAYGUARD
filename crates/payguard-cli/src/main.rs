@@ -80,6 +80,10 @@ enum Commands {
         /// Optional workspace root override for locating AP2 fixtures and Python venv.
         #[arg(long)]
         workspace_root: Option<PathBuf>,
+
+        /// Optional path to trusted_merchants.json containing public EC P-256 trust anchors.
+        #[arg(long)]
+        trusted_merchants_file: Option<PathBuf>,
     },
 }
 
@@ -380,9 +384,10 @@ fn main() -> ExitCode {
         Commands::Worker {
             provider_mode,
             workspace_root,
+            trusted_merchants_file,
         } => {
             let root = workspace_root.unwrap_or_else(find_workspace_root);
-            worker::run_worker(root, provider_mode)
+            worker::run_worker(root, provider_mode, trusted_merchants_file)
         }
     }
 }

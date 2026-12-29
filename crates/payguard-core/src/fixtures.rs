@@ -5,8 +5,81 @@
 
 use std::path::Path;
 
-use crate::ap2_bridge::PythonSubprocessVerifier;
+use serde::{Deserialize, Serialize};
+
+use crate::ap2_bridge::{canonical_ec_jwk_fingerprint, PythonSubprocessVerifier};
 use crate::ap2_contract::Ap2VerificationRequest;
+
+/// Version identifier for the minimal trusted merchant public-key configuration file.
+pub const TRUSTED_MERCHANTS_SCHEMA_VERSION: &str = "payguard.trusted_merchants.v1";
+
+/// Minimal configuration file holding ONLY public EC P-256 merchant trust anchors.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TrustedMerchantsFile {
+    pub schema_version: String,
+    pub trust_anchor_notice: String,
+    pub merchants: Vec<TrustedMerchantEntry>,
+}
+
+/// Single merchant public-key trust anchor entry.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TrustedMerchantEntry {
+    pub merchant_id: String,
+    pub display_name: String,
+    pub public_jwk: serde_json::Value,
+}
+
+/// Load trusted merchant public EC P-256 JWKs from a JSON configuration file into `engine`.
+///
+/// Rejects wrong schema versions, unknown merchant IDs, non-EC P-256 keys, and any JWK
+/// containing private key material (`d`).
+pub fn load_trusted_merchant_keys_from_file(
+    engine: &mut AuthorizationEngine,
+    path: &Path,
+) -> Result<usize, String> {
+    let raw = std::fs::read_to_string(path).map_err(|e| {
+        format!(
+            "failed to read trusted merchants file '{}': {e}",
+            path.display()
+        )
+    })?;
+    let parsed: TrustedMerchantsFile = serde_json::from_str(&raw).map_err(|e| {
+        format!(
+            "failed to parse trusted merchants file '{}': {e}",
+            path.display()
+        )
+    })?;
+    if parsed.schema_version != TRUSTED_MERCHANTS_SCHEMA_VERSION {
+        return Err(format!(
+            "unsupported trusted merchants schema_version '{}' (expected '{TRUSTED_MERCHANTS_SCHEMA_VERSION}')",
+            parsed.schema_version
+        ));
+    }
+
+    let mut loaded = 0usize;
+    for entry in parsed.merchants {
+        // Rejects non-EC P-256 keys and any private key field ("d").
+        canonical_ec_jwk_fingerprint(&entry.public_jwk).map_err(|code| {
+            format!(
+                "invalid public_jwk for merchant '{}': {code}",
+                entry.merchant_id
+            )
+        })?;
+        let Some(mut merchant) = engine.merchants.get(&entry.merchant_id).cloned() else {
+            return Err(format!(
+                "unknown merchant_id '{}' in trusted merchants file '{}'",
+                entry.merchant_id,
+                path.display()
+            ));
+        };
+        merchant.public_jwk = Some(entry.public_jwk);
+        engine.merchants.insert(merchant);
+        loaded += 1;
+    }
+    Ok(loaded)
+}
 use crate::auth::{AgentCredential, HumanUserCredential, PrincipalRole};
 use crate::domain::{
     AuthorizationRequest, FeePolicy, LineItem, Mission, MissionStatus, VelocityPolicy,
@@ -216,8 +289,26 @@ pub fn build_engine_with_python_ap2(workspace_root: &Path) -> AuthorizationEngin
     let mut engine = build_default_engine()
         .with_ap2_verifier(Box::new(PythonSubprocessVerifier::discover(workspace_root)));
 
-    // Load trusted synthetic public JWKs from generated fixtures if present so Rust verifies
-    // agent and merchant key bindings independently of Python.
+    // Prefer minimal trusted merchant public-key configuration (packaged release or dev repo).
+    let mut merchant_loaded = false;
+    for rel in [
+        Path::new("config").join("trusted_merchants.json"),
+        Path::new("packaging")
+            .join("config")
+            .join("trusted_merchants.json"),
+    ] {
+        let candidate = workspace_root.join(rel);
+        if candidate.is_file() {
+            if let Ok(count) = load_trusted_merchant_keys_from_file(&mut engine, &candidate) {
+                if count > 0 {
+                    merchant_loaded = true;
+                    break;
+                }
+            }
+        }
+    }
+
+    // Load synthetic dev fixture keys if present (agent JWK always; merchant JWK only as fallback).
     let valid_auto_path = workspace_root
         .join("fixtures")
         .join("ap2")
@@ -229,10 +320,12 @@ pub fn build_engine_with_python_ap2(workspace_root: &Path) -> AuthorizationEngin
                     .agents
                     .register_agent(AGENT_001_ID, TEST_AGENT_001_SECRET, Some(agent_jwk));
             }
-            if let Some(merchant_jwk) = bundle.trusted_keys.merchant_public_jwk {
-                if let Some(mut merchant) = engine.merchants.get(MERCHANT_AMAZON_IN).cloned() {
-                    merchant.public_jwk = Some(merchant_jwk);
-                    engine.merchants.insert(merchant);
+            if !merchant_loaded {
+                if let Some(merchant_jwk) = bundle.trusted_keys.merchant_public_jwk {
+                    if let Some(mut merchant) = engine.merchants.get(MERCHANT_AMAZON_IN).cloned() {
+                        merchant.public_jwk = Some(merchant_jwk);
+                        engine.merchants.insert(merchant);
+                    }
                 }
             }
         }

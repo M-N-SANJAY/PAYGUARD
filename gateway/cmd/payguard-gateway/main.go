@@ -4,7 +4,9 @@ import (
 	"context"
 	"errors"
 	"flag"
+	"fmt"
 	"log"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
@@ -25,7 +27,44 @@ func envOrDefault(key, fallback string) string {
 	return fallback
 }
 
+func envBool(key string, fallback bool) bool {
+	v := strings.TrimSpace(strings.ToLower(os.Getenv(key)))
+	switch v {
+	case "1", "true", "yes", "on":
+		return true
+	case "0", "false", "no", "off":
+		return false
+	default:
+		return fallback
+	}
+}
+
+func envDuration(key string, fallback time.Duration) time.Duration {
+	if v := strings.TrimSpace(os.Getenv(key)); v != "" {
+		if d, err := time.ParseDuration(v); err == nil && d > 0 {
+			return d
+		}
+	}
+	return fallback
+}
+
+func defaultListenAddr() string {
+	if v := strings.TrimSpace(os.Getenv("PAYGUARD_LISTEN_ADDR")); v != "" {
+		return v
+	}
+	return envOrDefault("PAYGUARD_GATEWAY_ADDR", "127.0.0.1:8080")
+}
+
 func defaultWorkerBin(workspaceRoot string) string {
+	if exe, err := os.Executable(); err == nil {
+		dir := filepath.Dir(exe)
+		for _, name := range []string{"payguard.exe", "payguard"} {
+			sibling := filepath.Join(dir, name)
+			if st, err := os.Stat(sibling); err == nil && !st.IsDir() {
+				return sibling
+			}
+		}
+	}
 	win := filepath.Join(workspaceRoot, "target", "debug", "payguard.exe")
 	if _, err := os.Stat(win); err == nil {
 		return win
@@ -34,6 +73,15 @@ func defaultWorkerBin(workspaceRoot string) string {
 }
 
 func findWorkspaceRoot() string {
+	if exe, err := os.Executable(); err == nil {
+		dir := filepath.Dir(exe)
+		if st, err := os.Stat(filepath.Join(dir, "python", "payguard_ap2")); err == nil && st.IsDir() {
+			return dir
+		}
+		if st, err := os.Stat(filepath.Join(dir, "fixtures", "ap2")); err == nil && st.IsDir() {
+			return dir
+		}
+	}
 	if cwd, err := os.Getwd(); err == nil {
 		dir := cwd
 		for {
@@ -50,35 +98,80 @@ func findWorkspaceRoot() string {
 	return "."
 }
 
+func isLoopbackBind(listenAddr string) (host string, loopback bool, err error) {
+	host, _, err = net.SplitHostPort(listenAddr)
+	if err != nil {
+		return "", false, err
+	}
+	if host == "" {
+		return host, false, nil
+	}
+	if strings.EqualFold(host, "localhost") {
+		return host, true, nil
+	}
+	ip := net.ParseIP(host)
+	return host, ip != nil && ip.IsLoopback(), nil
+}
+
 func main() {
 	logger := log.New(os.Stderr, "[payguard-gateway] ", log.LstdFlags|log.LUTC)
+	if err := run(logger); err != nil {
+		logger.Printf("fatal: %v", err)
+		os.Exit(1)
+	}
+}
 
+func run(logger *log.Logger) error {
 	defaultRoot := envOrDefault("PAYGUARD_WORKSPACE_ROOT", findWorkspaceRoot())
-	addr := flag.String("listen", envOrDefault("PAYGUARD_GATEWAY_ADDR", "127.0.0.1:8080"), "HTTP listen address")
+	addr := flag.String("listen", defaultListenAddr(), "HTTP listen address (default 127.0.0.1:8080)")
 	adminToken := flag.String("admin-token", os.Getenv("PAYGUARD_ADMIN_TOKEN"), "Required administrative bearer token")
-	workspaceRoot := flag.String("workspace-root", defaultRoot, "PAYGUARD repository root path")
+	workspaceRoot := flag.String("workspace-root", defaultRoot, "PAYGUARD root path for locating Python AP2 adapter / fixtures")
 	workerBin := flag.String("worker-bin", envOrDefault("PAYGUARD_WORKER_BIN", defaultWorkerBin(defaultRoot)), "Path to compiled payguard CLI binary")
+	pythonBin := flag.String("python-bin", strings.TrimSpace(os.Getenv("PAYGUARD_PYTHON_BIN")), "Optional Python executable for AP2 verification")
 	providerMode := flag.String("provider-mode", envOrDefault("PAYGUARD_PROVIDER_MODE", "approve"), "Simulated provider mode: approve, decline, timeout")
+	allowExternal := flag.Bool("allow-external-bind", envBool("PAYGUARD_ALLOW_EXTERNAL_BIND", false), "Explicitly allow binding to a non-loopback address (NOT recommended)")
+	shutdownTimeout := flag.Duration("shutdown-timeout", envDuration("PAYGUARD_SHUTDOWN_TIMEOUT", 5*time.Second), "Bounded graceful shutdown timeout")
 	flag.Parse()
 
 	if strings.TrimSpace(*adminToken) == "" {
-		logger.Fatal("PAYGUARD_ADMIN_TOKEN (or --admin-token) is required and must be non-empty")
+		return errors.New("PAYGUARD_ADMIN_TOKEN (or --admin-token) is required and must be non-empty")
+	}
+
+	host, loopback, err := isLoopbackBind(*addr)
+	if err != nil {
+		return fmt.Errorf("invalid listen address '%s': %w", *addr, err)
+	}
+	if !loopback {
+		logger.Printf("WARNING: '%s' (host='%s') is NOT a loopback interface; this prototype serves unencrypted HTTP and has no distributed auth boundary", *addr, host)
+		if !*allowExternal {
+			return errors.New("refusing external bind; bind to 127.0.0.1 or pass --allow-external-bind / PAYGUARD_ALLOW_EXTERNAL_BIND=true explicitly")
+		}
 	}
 
 	store, err := auth.NewStore(*adminToken)
 	if err != nil {
-		logger.Fatalf("failed to initialize auth store: %v", err)
+		return fmt.Errorf("failed to initialize auth store: %w", err)
 	}
 
+	// Bind the TCP listener BEFORE spawning the persistent Rust worker so an occupied port
+	// fails fast without launching an unnecessary child process.
+	ln, err := net.Listen("tcp", *addr)
+	if err != nil {
+		return fmt.Errorf("bind listen address '%s': %w", *addr, err)
+	}
+	defer func() { _ = ln.Close() }()
+
 	workerClient, err := worker.Start(worker.Config{
-		WorkerBin:     *workerBin,
-		WorkspaceRoot: *workspaceRoot,
-		ProviderMode:  *providerMode,
-		CallTimeout:   30 * time.Second,
-		Stderr:        os.Stderr,
+		WorkerBin:       *workerBin,
+		WorkspaceRoot:   *workspaceRoot,
+		ProviderMode:    *providerMode,
+		PythonBin:       *pythonBin,
+		CallTimeout:     30 * time.Second,
+		ShutdownTimeout: *shutdownTimeout,
+		Stderr:          os.Stderr,
 	})
 	if err != nil {
-		logger.Fatalf("failed to start persistent rust worker: %v", err)
+		return fmt.Errorf("failed to start persistent rust worker: %w", err)
 	}
 	defer func() {
 		if err := workerClient.Close(); err != nil {
@@ -88,9 +181,9 @@ func main() {
 
 	health, err := workerClient.Health()
 	if err != nil {
-		logger.Fatalf("rust worker failed initial health check: %v", err)
+		return fmt.Errorf("rust worker failed initial health check: %w", err)
 	}
-	logger.Printf("persistent rust worker ready: instance=%s provider_mode=%s", health.WorkerInstanceID, *providerMode)
+	logger.Printf("persistent rust worker ready: pid=%d instance=%s provider_mode=%s", health.PID, health.WorkerInstanceID, *providerMode)
 
 	srv := server.New(store, workerClient, logger)
 	httpServer := &http.Server{
@@ -102,19 +195,37 @@ func main() {
 		IdleTimeout:       60 * time.Second,
 	}
 
+	localStopCh, shutdownEventName, cleanupLocalShutdown, err := listenLocalShutdown()
+	if err != nil {
+		return fmt.Errorf("failed to initialize local shutdown channel: %w", err)
+	}
+	defer cleanupLocalShutdown()
+	if shutdownEventName != "" {
+		logger.Printf("local graceful shutdown event ready: %s", shutdownEventName)
+	}
+
 	sigCh := make(chan os.Signal, 1)
 	signal.Notify(sigCh, syscall.SIGINT, syscall.SIGTERM)
 
 	go func() {
-		sig := <-sigCh
-		logger.Printf("received signal %s; shutting down gateway and rust worker", sig)
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		select {
+		case sig := <-sigCh:
+			logger.Printf("received signal %s; draining HTTP requests (timeout=%s) and stopping rust worker", sig, *shutdownTimeout)
+		case <-localStopCh:
+			logger.Printf("received local graceful shutdown event; draining HTTP requests (timeout=%s) and stopping rust worker", *shutdownTimeout)
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), *shutdownTimeout)
 		defer cancel()
-		_ = httpServer.Shutdown(ctx)
+		if err := httpServer.Shutdown(ctx); err != nil {
+			logger.Printf("graceful HTTP shutdown exceeded deadline (%v); forcing HTTP close", err)
+			_ = httpServer.Close()
+		}
 	}()
 
-	logger.Printf("PAYGUARD Phase 2 gateway listening on http://%s (PROTOTYPE: in-memory state, simulated provider only)", *addr)
-	if err := httpServer.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
-		logger.Fatalf("http server error: %v", err)
+	logger.Printf("PAYGUARD gateway listening on http://%s (PROTOTYPE: in-memory state, simulated provider only)", *addr)
+	if err := httpServer.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
+		return fmt.Errorf("http server error: %w", err)
 	}
+	logger.Printf("HTTP server stopped; shutting down rust worker")
+	return nil
 }
