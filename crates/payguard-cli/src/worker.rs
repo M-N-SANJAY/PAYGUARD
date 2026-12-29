@@ -23,10 +23,11 @@ use payguard_core::fixtures::{
     MERCHANT_AMAZON_IN,
 };
 use payguard_core::{
-    trusted_system_unix_ts, AgentCredential, Ap2VerificationRequest, AuthorizationEngine,
-    AuthorizationPermit, AuthorizationRequest, AuthorizationResponse, Decision, ExecutionResult,
-    MissionStatus, PermitState, PythonSubprocessVerifier, ReasonCode, RuntimeKeyConfig,
-    RuntimeMode, SimulatedPaymentProvider, SimulatedProviderMode,
+    trusted_system_unix_ts, AgentCredential, Ap2VerificationRequest, AuthoritativeEvalInput,
+    AuthoritativeEvalOutput, AuthorizationEngine, AuthorizationPermit, AuthorizationRequest,
+    AuthorizationResponse, Decision, ExecutionResult, MissionStatus, PermitState,
+    PythonSubprocessVerifier, ReasonCode, RuntimeKeyConfig, RuntimeMode, SimulatedPaymentProvider,
+    SimulatedProviderMode,
 };
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -84,6 +85,22 @@ enum WorkerRequest {
         request_id: String,
         mission_id: String,
     },
+    EvaluateAuthoritative {
+        contract_version: String,
+        request_id: String,
+        input: Box<AuthoritativeEvalInput>,
+    },
+    VerifyPermit {
+        contract_version: String,
+        request_id: String,
+        permit: Box<AuthorizationPermit>,
+        mission_status: MissionStatus,
+        mission_current_version: u64,
+        mission_digest_hex: String,
+        mission_approved: bool,
+        mission_valid_from: i64,
+        mission_valid_until: i64,
+    },
 }
 
 impl WorkerRequest {
@@ -112,6 +129,16 @@ impl WorkerRequest {
                 contract_version,
                 request_id,
                 ..
+            }
+            | WorkerRequest::EvaluateAuthoritative {
+                contract_version,
+                request_id,
+                ..
+            }
+            | WorkerRequest::VerifyPermit {
+                contract_version,
+                request_id,
+                ..
             } => (contract_version.as_str(), request_id.as_str()),
         }
     }
@@ -136,6 +163,17 @@ struct WorkerResponse {
     dispatch: Option<DispatchResponsePayload>,
     #[serde(skip_serializing_if = "Option::is_none")]
     mission: Option<MissionInspectPayload>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    authoritative: Option<AuthoritativeEvalOutput>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    permit_verification: Option<PermitVerificationPayload>,
+}
+
+#[derive(Debug, Serialize)]
+struct PermitVerificationPayload {
+    valid: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reason_code: Option<ReasonCode>,
 }
 
 impl WorkerResponse {
@@ -155,6 +193,8 @@ impl WorkerResponse {
             authorization: None,
             dispatch: None,
             mission: None,
+            authoritative: None,
+            permit_verification: None,
         }
     }
 }
@@ -420,6 +460,8 @@ pub fn run_worker(
                     authorization: None,
                     dispatch: None,
                     mission: None,
+                    authoritative: None,
+                    permit_verification: None,
                 }
             }
             WorkerRequest::RegisterAgent {
@@ -459,6 +501,8 @@ pub fn run_worker(
                         authorization: None,
                         dispatch: None,
                         mission: None,
+                        authoritative: None,
+                        permit_verification: None,
                     }
                 }
             }
@@ -503,6 +547,8 @@ pub fn run_worker(
                         authorization: Some(auth_resp),
                         dispatch: None,
                         mission: None,
+                        authoritative: None,
+                        permit_verification: None,
                     }
                 }
             },
@@ -666,6 +712,8 @@ pub fn run_worker(
                         authorization: None,
                         dispatch: Some(payload),
                         mission: None,
+                        authoritative: None,
+                        permit_verification: None,
                     }
                 }
             },
@@ -714,8 +762,94 @@ pub fn run_worker(
                         spent_quantity: ledger.spent_quantity,
                         reserved_quantity: ledger.reserved_quantity,
                     }),
+                    authoritative: None,
+                    permit_verification: None,
                 }
             }
+            WorkerRequest::EvaluateAuthoritative {
+                request_id,
+                mut input,
+                ..
+            } => match trusted_system_unix_ts() {
+                Err(code) => WorkerResponse::error(
+                    request_id,
+                    "INVALID_TRUSTED_CLOCK",
+                    format!("unable to read trusted host clock: {code}"),
+                ),
+                Ok(trusted_now) => {
+                    input.request.evaluation_unix_ts = None;
+                    let output = engine.evaluate_authoritative(&input, trusted_now);
+                    requests_processed = requests_processed.saturating_add(1);
+                    WorkerResponse {
+                        contract_version: WORKER_CONTRACT_VERSION,
+                        request_id,
+                        ok: true,
+                        error_code: None,
+                        error_message: None,
+                        health: None,
+                        agent_registered: None,
+                        authorization: None,
+                        dispatch: None,
+                        mission: None,
+                        authoritative: Some(output),
+                        permit_verification: None,
+                    }
+                }
+            },
+            WorkerRequest::VerifyPermit {
+                request_id,
+                permit,
+                mission_status,
+                mission_current_version,
+                mission_digest_hex,
+                mission_approved,
+                mission_valid_from,
+                mission_valid_until,
+                ..
+            } => match trusted_system_unix_ts() {
+                Err(code) => WorkerResponse::error(
+                    request_id,
+                    "INVALID_TRUSTED_CLOCK",
+                    format!("unable to read trusted host clock: {code}"),
+                ),
+                Ok(trusted_now) => {
+                    let result = engine.verify_authoritative_permit(
+                        &permit,
+                        mission_status,
+                        mission_current_version,
+                        &mission_digest_hex,
+                        mission_approved,
+                        mission_valid_from,
+                        mission_valid_until,
+                        trusted_now,
+                    );
+                    requests_processed = requests_processed.saturating_add(1);
+                    let pv = match result {
+                        Ok(()) => PermitVerificationPayload {
+                            valid: true,
+                            reason_code: None,
+                        },
+                        Err(code) => PermitVerificationPayload {
+                            valid: false,
+                            reason_code: Some(code),
+                        },
+                    };
+                    WorkerResponse {
+                        contract_version: WORKER_CONTRACT_VERSION,
+                        request_id,
+                        ok: true,
+                        error_code: None,
+                        error_message: None,
+                        health: None,
+                        agent_registered: None,
+                        authorization: None,
+                        dispatch: None,
+                        mission: None,
+                        authoritative: None,
+                        permit_verification: Some(pv),
+                    }
+                }
+            },
         };
 
         if write_response(&mut out_lock, &resp).is_err() {

@@ -4,6 +4,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::ap2_contract::Ap2VerificationRequest;
 use crate::money::{Currency, PriceBreakdown};
+use crate::quote::SignedSellerQuote;
 
 /// The three deterministic authorization decisions produced by PAYGUARD.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -109,6 +110,23 @@ pub enum ReasonCode {
     ProviderDeclinedInsufficientFunds,
     ProviderTimeoutUnknownState,
     BlindRetryProhibitedOnUnknownState,
+
+    // Batch 2: Durable lifecycle, seller-signed quotes, version/digest bindings
+    MissionDraft,
+    MissionUsedUp,
+    MissionNotApproved,
+    DuplicateTxId,
+    SellerQuoteRequired,
+    SellerQuoteInvalidSignature,
+    SellerQuoteExpired,
+    SellerQuoteMismatch,
+    MerchantKeyNotFound,
+    MerchantKeyRevoked,
+    MerchantKeyExpired,
+    ApprovalMissionVersionMismatch,
+    ApprovalMissionDigestMismatch,
+    PaymentAlreadyDispatched,
+    InvalidStateTransition,
 }
 
 impl std::fmt::Display for ReasonCode {
@@ -122,8 +140,10 @@ impl std::fmt::Display for ReasonCode {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum MissionStatus {
+    Draft,
     Active,
     Paused,
+    UsedUp,
     Revoked,
     Expired,
 }
@@ -168,6 +188,8 @@ pub struct Mission {
     pub valid_until_unix_ts: i64,
     pub permit_ttl_secs: i64,
     pub require_ap2_evidence: bool,
+    #[serde(default)]
+    pub require_seller_quote: bool,
 }
 
 /// A single item line in a payment authorization request.
@@ -204,6 +226,8 @@ pub struct AuthorizationRequest {
     pub approval_token: Option<String>,
     pub untrusted_agent_context: Option<String>,
     pub ap2_bundle: Option<Ap2VerificationRequest>,
+    #[serde(default)]
+    pub seller_quote: Option<SignedSellerQuote>,
 }
 
 /// Time-limited, HMAC-signed authorization permit issued solely on ALLOW.
@@ -213,12 +237,18 @@ pub struct AuthorizationPermit {
     pub permit_id: String,
     pub tx_id: String,
     pub mission_id: String,
+    #[serde(default)]
+    pub mission_version: u64,
+    #[serde(default)]
+    pub mission_digest_hex: String,
     pub agent_id: String,
     pub merchant_id: String,
     pub payee_id: String,
     pub authorized_amount_paise: u64,
     pub currency: Currency,
     pub checkout_hash: String,
+    #[serde(default)]
+    pub seller_quote_digest_hex: Option<String>,
     pub issued_at_unix_ts: i64,
     pub expires_at_unix_ts: i64,
     #[serde(default)]

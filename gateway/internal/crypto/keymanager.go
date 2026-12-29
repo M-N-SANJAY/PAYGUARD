@@ -423,3 +423,33 @@ func (km *KeyManager) DeriveInternalWorkerAgentToken(agentID string) string {
 	mac.Write([]byte(agentID))
 	return "pg_wrk_" + hex.EncodeToString(mac.Sum(nil))
 }
+
+// SignMissionApproval computes an HMAC-SHA256 tag binding a human user approval to an exact
+// Mission ID, version, and canonical digest using the active approval signing key.
+func (km *KeyManager) SignMissionApproval(missionID string, version uint64, digestHex, userID string) (keyID string, tag [32]byte) {
+	active := km.ApprovalSignKeys.Active()
+	mac := hmac.New(sha256.New, active.secret[:])
+	mac.Write([]byte("mission-approval.v1:"))
+	mac.Write([]byte(missionID))
+	mac.Write([]byte(":"))
+	mac.Write([]byte(strconv.FormatUint(version, 10)))
+	mac.Write([]byte(":"))
+	mac.Write([]byte(digestHex))
+	mac.Write([]byte(":"))
+	mac.Write([]byte(userID))
+	copy(tag[:], mac.Sum(nil))
+	return active.KeyID, tag
+}
+
+// SignApprovalV2 signs a canonical transaction-level approval bound to exact Mission version and digest.
+// Produces bytes verifiable directly by Rust's AuthorizationEngine::evaluate_authoritative.
+func (km *KeyManager) SignApprovalV2(payload CanonicalApprovalPayloadV2) (keyID string, tag [32]byte, err error) {
+	active := km.ApprovalSignKeys.Active()
+	payload.SchemaVersion = CanonicalApprovalV2
+	payload.SigningKeyID = active.KeyID
+	tag, err = CanonicalHMACSHA256(active.secret[:], payload)
+	if err != nil {
+		return "", [32]byte{}, err
+	}
+	return active.KeyID, tag, nil
+}

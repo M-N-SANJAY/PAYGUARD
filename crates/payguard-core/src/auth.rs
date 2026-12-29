@@ -199,6 +199,12 @@ impl ApprovalRegistry {
         &self.approval_keyring.active().key_id
     }
 
+    /// Constant-time HMAC verification against the approval keyring (used by stateless authoritative evaluation).
+    pub fn verify_hmac_hex(&self, key_id: &str, message: &[u8], expected_hex: &str) -> bool {
+        self.approval_keyring
+            .verify_hmac_hex(key_id, message, expected_hex)
+    }
+
     /// Authenticate that the caller is the authorized human user (never an AI agent).
     pub fn verify_human_approver(&self, cred: &HumanUserCredential) -> Result<(), ReasonCode> {
         if cred.role != PrincipalRole::HumanUser {

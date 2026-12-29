@@ -17,6 +17,7 @@ pub mod fixtures;
 pub mod merchant;
 pub mod money;
 pub mod payment_lifecycle;
+pub mod quote;
 pub mod risk;
 pub mod security_suite;
 
@@ -36,10 +37,12 @@ pub use auth::{
 };
 pub use canonical::{
     canonical_bytes, canonical_sha256, canonical_sha256_hex, canonicalize_value,
-    CanonicalAgentHttpSigPayloadV1, CanonicalApprovalPayloadV1, CanonicalError,
-    CanonicalMissionPayloadV1, CanonicalPermitPayloadV1, CanonicalRequestEnvelopeV1,
-    CANONICAL_AGENT_HTTP_SIG_V1, CANONICAL_APPROVAL_V1, CANONICAL_MISSION_V1, CANONICAL_PERMIT_V1,
-    CANONICAL_REQUEST_V1,
+    CanonicalAgentHttpSigPayloadV1, CanonicalApprovalPayloadV1, CanonicalApprovalPayloadV2,
+    CanonicalError, CanonicalMissionPayloadV1, CanonicalMissionPayloadV2, CanonicalPermitPayloadV1,
+    CanonicalPermitPayloadV2, CanonicalRequestEnvelopeV1, CanonicalSellerQuotePayloadV1,
+    CANONICAL_AGENT_HTTP_SIG_V1, CANONICAL_APPROVAL_V1, CANONICAL_APPROVAL_V2,
+    CANONICAL_MISSION_V1, CANONICAL_MISSION_V2, CANONICAL_PERMIT_V1, CANONICAL_PERMIT_V2,
+    CANONICAL_REQUEST_V1, CANONICAL_SELLER_QUOTE_V1,
 };
 pub use crypto::{
     decrypt_aes256_gcm, encrypt_aes256_gcm, generate_csprng_bytes,
@@ -51,7 +54,11 @@ pub use domain::{
     format_utc_timestamp, AuthorizationPermit, AuthorizationRequest, AuthorizationResponse,
     Decision, FeePolicy, LineItem, Mission, MissionStatus, ReasonCode, VelocityPolicy,
 };
-pub use engine::{trusted_system_unix_ts, AuthorizationEngine};
+pub use engine::{
+    trusted_system_unix_ts, AuthoritativeApprovalSnapshot, AuthoritativeEvalInput,
+    AuthoritativeEvalOutput, AuthoritativeMerchantSnapshot, AuthoritativeMissionSnapshot,
+    AuthorizationEngine,
+};
 pub use merchant::{
     canonicalize_domain, DomainError, MerchantHistoryRegistry, MerchantRecord, MerchantRegistry,
     MerchantVerificationStatus,
@@ -62,6 +69,11 @@ pub use money::{
 };
 pub use payment_lifecycle::{
     ExecutionResult, PermitState, SimulatedPaymentProvider, SimulatedProviderMode,
+};
+pub use quote::{
+    canonical_seller_quote_bytes, canonical_seller_quote_digest_hex, sign_seller_quote,
+    verify_seller_quote, MerchantKeyRecord, MerchantKeyStatus, SellerQuotePayload,
+    SignedSellerQuote, VerifiedSellerQuote,
 };
 pub use risk::{
     DefaultClearRiskEvaluator, RiskContext, RiskEvaluator, RiskVerdict, StaticRiskEvaluator,

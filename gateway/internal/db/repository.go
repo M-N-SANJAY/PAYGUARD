@@ -12,7 +12,6 @@ import (
 	"fmt"
 	"regexp"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -26,13 +25,11 @@ var validIDRe = regexp.MustCompile(`^[A-Za-z0-9_-]{3,64}$`)
 
 const maxGrantTTLSecs = 30 * 24 * 60 * 60
 
-// PostgresRepository implements auth.Backend and Batch-2-ready atomic hold/permit transactions.
+// PostgresRepository implements auth.Backend and full Batch 2 durable enforcement.
+// No security-critical payment state is held in memory.
 type PostgresRepository struct {
 	pool           *pgxpool.Pool
 	adminTokenHash [32]byte
-
-	mu       sync.RWMutex
-	txOwners map[string]auth.TxOwnership
 }
 
 var _ auth.Backend = (*PostgresRepository)(nil)
@@ -49,7 +46,7 @@ func NewPostgresRepository(ctx context.Context, dsn, adminToken string) (*Postgr
 	if err != nil {
 		return nil, fmt.Errorf("parse database URL (%s): %w", RedactDSN(dsn), err)
 	}
-	poolCfg.MaxConns = 20
+	poolCfg.MaxConns = 40
 	poolCfg.MinConns = 2
 	poolCfg.MaxConnLifetime = 30 * time.Minute
 	pool, err := pgxpool.NewWithConfig(ctx, poolCfg)
@@ -63,7 +60,6 @@ func NewPostgresRepository(ctx context.Context, dsn, adminToken string) (*Postgr
 	return &PostgresRepository{
 		pool:           pool,
 		adminTokenHash: auth.HashToken(adminToken),
-		txOwners:       make(map[string]auth.TxOwnership),
 	}, nil
 }
 
@@ -145,6 +141,8 @@ func (r *PostgresRepository) AuthenticateAgentBearer(ctx context.Context, rawTok
 	var sessExists int
 	if err := r.pool.QueryRow(ctx, "SELECT 1 FROM sessions WHERE token_hash = $1", presented[:]).Scan(&sessExists); err == nil {
 		return nil, true, "AGENT_CREDENTIAL_REQUIRED", false
+	} else if !errors.Is(err, pgx.ErrNoRows) {
+		return nil, false, "DATABASE_UNAVAILABLE", false
 	}
 
 	var ident auth.AgentIdentity
@@ -155,6 +153,9 @@ func (r *PostgresRepository) AuthenticateAgentBearer(ctx context.Context, rawTok
 		WHERE token_hash = $1
 	`, presented[:]).Scan(&ident.AgentID, &ident.OwnerUserID, &ident.DisplayName, &ident.RequireEd25519, &jwkBytes, &ident.Status)
 	if err != nil {
+		if !errors.Is(err, pgx.ErrNoRows) {
+			return nil, false, "DATABASE_UNAVAILABLE", false
+		}
 		return nil, false, "AGENT_AUTHENTICATION_FAILED", false
 	}
 	if ident.Status != "ACTIVE" {
@@ -565,6 +566,9 @@ func (r *PostgresRepository) CheckCapability(agentID, missionID, scope string, n
 
 	var exists int
 	if err := r.pool.QueryRow(ctx, "SELECT 1 FROM agents WHERE agent_id = $1 AND status = 'ACTIVE'", agentID).Scan(&exists); err != nil {
+		if !errors.Is(err, pgx.ErrNoRows) {
+			return &auth.CapabilityError{Code: "DATABASE_UNAVAILABLE", Message: "database unavailable; failing closed"}
+		}
 		return &auth.CapabilityError{Code: "AGENT_NOT_REGISTERED", Message: "agent is not registered or inactive"}
 	}
 	var revoked bool
@@ -576,6 +580,9 @@ func (r *PostgresRepository) CheckCapability(agentID, missionID, scope string, n
 		ORDER BY issued_at DESC LIMIT 1
 	`, agentID, missionID, scope).Scan(&revoked, &expiresAt)
 	if err != nil {
+		if !errors.Is(err, pgx.ErrNoRows) {
+			return &auth.CapabilityError{Code: "DATABASE_UNAVAILABLE", Message: "database unavailable; failing closed"}
+		}
 		var other int
 		if oErr := r.pool.QueryRow(ctx, `
 			SELECT 1 FROM capability_grants WHERE agent_id = $1 AND scope = $2 AND revoked = FALSE LIMIT 1
@@ -584,6 +591,8 @@ func (r *PostgresRepository) CheckCapability(agentID, missionID, scope string, n
 				Code:    "CAPABILITY_MISSION_MISMATCH",
 				Message: fmt.Sprintf("agent '%s' has no '%s' grant bound to mission '%s'", agentID, scope, missionID),
 			}
+		} else if !errors.Is(oErr, pgx.ErrNoRows) {
+			return &auth.CapabilityError{Code: "DATABASE_UNAVAILABLE", Message: "database unavailable; failing closed"}
 		}
 		return &auth.CapabilityError{
 			Code:    "CAPABILITY_NOT_GRANTED",
@@ -605,19 +614,21 @@ func (r *PostgresRepository) CheckCapability(agentID, missionID, scope string, n
 	return nil
 }
 
-func (r *PostgresRepository) RecordAuthorizedTx(txID, agentID, missionID string) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	if _, exists := r.txOwners[txID]; !exists {
-		r.txOwners[txID] = auth.TxOwnership{AgentID: agentID, MissionID: missionID}
-	}
+func (r *PostgresRepository) RecordAuthorizedTx(_, _, _ string) {
+	// No-op for PostgreSQL: authoritative tx ownership is persisted in payment_attempts.
 }
 
 func (r *PostgresRepository) LookupAuthorizedTx(txID string) (auth.TxOwnership, bool) {
-	r.mu.RLock()
-	defer r.mu.RUnlock()
-	o, ok := r.txOwners[txID]
-	return o, ok
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	var o auth.TxOwnership
+	err := r.pool.QueryRow(ctx, `
+		SELECT agent_id, mission_id FROM payment_attempts WHERE tx_id = $1
+	`, txID).Scan(&o.AgentID, &o.MissionID)
+	if err != nil {
+		return auth.TxOwnership{}, false
+	}
+	return o, true
 }
 
 func (r *PostgresRepository) CreateOrGetUserForRegistration(ctx context.Context, username, displayName string, now time.Time) (*auth.UserRecord, error) {

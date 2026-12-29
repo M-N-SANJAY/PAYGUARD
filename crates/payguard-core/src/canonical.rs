@@ -17,13 +17,18 @@ use sha2::{Digest, Sha256};
 use thiserror::Error;
 use unicode_normalization::UnicodeNormalization;
 
-use crate::domain::{AuthorizationRequest, Mission};
+use crate::domain::{AuthorizationRequest, LineItem, Mission};
+use crate::money::PriceBreakdown;
 
 pub const CANONICAL_PERMIT_V1: &str = "payguard.canonical.permit.v1";
+pub const CANONICAL_PERMIT_V2: &str = "payguard.canonical.permit.v2";
 pub const CANONICAL_APPROVAL_V1: &str = "payguard.canonical.approval.v1";
+pub const CANONICAL_APPROVAL_V2: &str = "payguard.canonical.approval.v2";
 pub const CANONICAL_MISSION_V1: &str = "payguard.canonical.mission.v1";
+pub const CANONICAL_MISSION_V2: &str = "payguard.canonical.mission.v2";
 pub const CANONICAL_REQUEST_V1: &str = "payguard.canonical.request.v1";
 pub const CANONICAL_AGENT_HTTP_SIG_V1: &str = "payguard.agent-sig.v1";
+pub const CANONICAL_SELLER_QUOTE_V1: &str = "payguard.canonical.seller-quote.v1";
 
 #[derive(Debug, Error, Clone, PartialEq, Eq)]
 pub enum CanonicalError {
@@ -277,4 +282,89 @@ impl<'a> CanonicalAgentHttpSigPayloadV1<'a> {
             body_sha256_hex,
         }
     }
+}
+
+/// Versioned canonical payload for Batch 2 seller-signed quotes (matches Go byte-for-byte).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct CanonicalSellerQuotePayloadV1<'a> {
+    pub schema_version: &'static str,
+    pub signing_key_id: &'a str,
+    pub quote_id: &'a str,
+    pub merchant_id: &'a str,
+    pub checkout_domain: &'a str,
+    pub payee_id: &'a str,
+    pub currency: &'a str,
+    pub line_items: &'a [LineItem],
+    pub price_breakdown: &'a PriceBreakdown,
+    pub total_paise: u64,
+    pub issued_at_unix_ts: i64,
+    pub expires_at_unix_ts: i64,
+}
+
+/// Versioned canonical payload for Batch 2 Mission digesting (matches Go byte-for-byte).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct CanonicalMissionPayloadV2<'a> {
+    pub schema_version: &'static str,
+    pub mission_id: &'a str,
+    pub owner_user_id: &'a str,
+    pub agent_id: &'a str,
+    pub purpose: &'a str,
+    pub currency: &'a str,
+    pub max_item_price_paise: u64,
+    pub max_total_expenditure_paise: u64,
+    pub max_quantity_per_tx: u32,
+    pub max_cumulative_quantity: u32,
+    pub version: u64,
+    pub verified_merchants_only: bool,
+    pub first_time_merchant_requires_approval: bool,
+    pub max_price_drift_bps: u32,
+    pub fee_policy: &'a crate::domain::FeePolicy,
+    pub velocity_window_secs: i64,
+    pub velocity_ask_after_requests: usize,
+    pub velocity_block_after_requests: usize,
+    pub valid_from_unix_ts: i64,
+    pub valid_until_unix_ts: i64,
+    pub permit_ttl_secs: i64,
+    pub require_ap2_evidence: bool,
+    pub require_seller_quote: bool,
+}
+
+/// Versioned canonical payload for Batch 2 permits bound to Mission version/digest and seller quote.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct CanonicalPermitPayloadV2<'a> {
+    pub schema_version: &'static str,
+    pub permit_id: &'a str,
+    pub signing_key_id: &'a str,
+    pub tx_id: &'a str,
+    pub mission_id: &'a str,
+    pub mission_version: u64,
+    pub mission_digest_hex: &'a str,
+    pub agent_id: &'a str,
+    pub merchant_id: &'a str,
+    pub payee_id: &'a str,
+    pub authorized_amount_paise: u64,
+    pub currency: &'a str,
+    pub checkout_hash: &'a str,
+    pub seller_quote_digest_hex: Option<&'a str>,
+    pub issued_at_unix_ts: i64,
+    pub expires_at_unix_ts: i64,
+}
+
+/// Versioned canonical payload for Batch 2 user approvals bound to Mission version & digest.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct CanonicalApprovalPayloadV2<'a> {
+    pub schema_version: &'static str,
+    pub approval_token_id: &'a str,
+    pub signing_key_id: &'a str,
+    pub mission_id: &'a str,
+    pub mission_version: u64,
+    pub mission_digest_hex: &'a str,
+    pub tx_id: &'a str,
+    pub checkout_hash: &'a str,
+    pub merchant_id: &'a str,
+    pub payee_id: &'a str,
+    pub amount_paise: u64,
+    pub currency: &'a str,
+    pub issued_at_unix_ts: i64,
+    pub expires_at_unix_ts: i64,
 }

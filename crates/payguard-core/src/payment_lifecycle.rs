@@ -16,6 +16,7 @@ pub enum PermitState {
     Issued,
     SentToProvider,
     AuthorizedAtProvider,
+    CapturePending,
     Captured,
     ProviderDeclined,
     UnknownInDoubt,

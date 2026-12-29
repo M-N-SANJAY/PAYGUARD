@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"crypto/tls"
 	"errors"
 	"flag"
 	"fmt"
@@ -16,9 +17,15 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/payguard/gateway/internal/audit"
 	"github.com/payguard/gateway/internal/auth"
 	"github.com/payguard/gateway/internal/crypto"
 	"github.com/payguard/gateway/internal/db"
+	"github.com/payguard/gateway/internal/logging"
+	"github.com/payguard/gateway/internal/provider"
+	"github.com/payguard/gateway/internal/recovery"
 	"github.com/payguard/gateway/internal/server"
 	pgwebauthn "github.com/payguard/gateway/internal/webauthn"
 	"github.com/payguard/gateway/internal/worker"
@@ -167,7 +174,7 @@ func persistKeyMetadata(ctx context.Context, backend auth.Backend, km *crypto.Ke
 }
 
 func main() {
-	logger := log.New(os.Stderr, "[payguard-gateway] ", log.LstdFlags|log.LUTC)
+	logger := logging.NewRedactingLogger(os.Stderr, "[payguard-gateway] ", log.LstdFlags|log.LUTC)
 	if err := run(logger); err != nil {
 		logger.Printf("fatal: %v", err)
 		os.Exit(1)
@@ -216,16 +223,18 @@ func run(logger *log.Logger) error {
 	agentSigMaxSkew := envSeconds("PAYGUARD_AGENT_SIG_MAX_SKEW_SECS", 60*time.Second)
 
 	var backend auth.Backend
+	var pgRepo *db.PostgresRepository
 	var storageLabel string
 	if dbCfg.AppURL != "" {
 		initCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		pgRepo, err := db.NewPostgresRepository(initCtx, dbCfg.AppURL, *adminToken)
+		repo, err := db.NewPostgresRepository(initCtx, dbCfg.AppURL, *adminToken)
 		cancel()
 		if err != nil {
 			return fmt.Errorf("failed to initialize PostgreSQL repository: %w", err)
 		}
-		defer pgRepo.Close()
-		backend = pgRepo
+		defer repo.Close()
+		pgRepo = repo
+		backend = repo
 		storageLabel = "postgresql"
 		logger.Printf("connected to PostgreSQL: %s", db.RedactDSN(dbCfg.AppURL))
 	} else {
@@ -236,6 +245,68 @@ func run(logger *log.Logger) error {
 		backend = store
 		storageLabel = "in-memory (dev fallback)"
 		logger.Printf("PAYGUARD_DATABASE_URL unset in %s mode; using in-memory dev fallback store", km.Mode)
+	}
+
+	tlsCert := strings.TrimSpace(os.Getenv("PAYGUARD_TLS_CERT_FILE"))
+	tlsKey := strings.TrimSpace(os.Getenv("PAYGUARD_TLS_KEY_FILE"))
+	tlsEnabled := tlsCert != "" && tlsKey != ""
+	if km.Mode == crypto.ModeProduction && !loopback && !tlsEnabled && !envBool("PAYGUARD_ALLOW_INSECURE_BEHIND_TLS_PROXY", false) {
+		return errors.New("production non-loopback bind requires PAYGUARD_TLS_CERT_FILE and PAYGUARD_TLS_KEY_FILE")
+	}
+
+	mockProvider := provider.NewMockProvider(*providerMode)
+
+	var anchorSvc *audit.AnchorService
+	var auditVerifier *audit.Verifier
+	if pgRepo != nil {
+		var verifierPool *pgxpool.Pool
+		if dbCfg.AuditVerifierURL != "" {
+			vCtx, vCancel := context.WithTimeout(context.Background(), 10*time.Second)
+			vp, err := pgxpool.New(vCtx, dbCfg.AuditVerifierURL)
+			vCancel()
+			if err != nil {
+				return fmt.Errorf("failed to connect audit verifier pool: %w", err)
+			}
+			defer vp.Close()
+			verifierPool = vp
+		}
+
+		var signer *audit.CheckpointSigner
+		if keySpec := strings.TrimSpace(os.Getenv("PAYGUARD_AUDIT_CHECKPOINT_KEY")); keySpec != "" {
+			signer, err = audit.ParseCheckpointSigner(keySpec)
+			if err != nil {
+				return fmt.Errorf("invalid PAYGUARD_AUDIT_CHECKPOINT_KEY: %w", err)
+			}
+		} else {
+			signer, err = audit.GenerateEphemeralCheckpointSigner("dev-audit-ckpt-v1")
+			if err != nil {
+				return err
+			}
+		}
+
+		var cpStore audit.CheckpointStore
+		if cpURL := strings.TrimSpace(os.Getenv("PAYGUARD_AUDIT_CHECKPOINT_URL")); cpURL != "" {
+			cpStore, err = audit.NewHTTPCheckpointStore(cpURL, os.Getenv("PAYGUARD_AUDIT_CHECKPOINT_TOKEN"))
+			if err != nil {
+				return err
+			}
+		} else if cpFile := strings.TrimSpace(os.Getenv("PAYGUARD_AUDIT_CHECKPOINT_FILE")); cpFile != "" {
+			cpStore, err = audit.NewLocalFileCheckpointStore(cpFile)
+			if err != nil {
+				return err
+			}
+		}
+
+		if cpStore != nil {
+			var headReader audit.HeadReader = pgRepo
+			if verifierPool != nil {
+				auditVerifier = audit.NewVerifier(verifierPool, cpStore, signer.PublicKey())
+				headReader = auditVerifier
+			}
+			anchorSvc = audit.NewAnchorService(headReader, signer, cpStore, envDuration("PAYGUARD_AUDIT_CHECKPOINT_INTERVAL", 30*time.Second))
+		} else if verifierPool != nil {
+			auditVerifier = audit.NewVerifier(verifierPool, nil, signer.PublicKey())
+		}
 	}
 
 	metaCtx, metaCancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -280,14 +351,83 @@ func run(logger *log.Logger) error {
 	}
 	logger.Printf("persistent rust worker ready: pid=%d instance=%s provider_mode=%s mode=%s", health.PID, health.WorkerInstanceID, *providerMode, km.Mode)
 
+	// Restore active PostgreSQL-registered agents into the restarted Rust worker.
+	if pgRepo != nil {
+		syncCtx, syncCancel := context.WithTimeout(context.Background(), 10*time.Second)
+		agents, err := pgRepo.ListActiveAgents(syncCtx)
+		syncCancel()
+		if err != nil {
+			logger.Printf("warning: failed to list active agents for worker sync: %v", err)
+		} else {
+			for _, a := range agents {
+				workerTok := km.DeriveInternalWorkerAgentToken(a.AgentID)
+				if _, err := workerClient.RegisterAgent(a.AgentID, workerTok, a.AP2PublicJWK); err != nil {
+					logger.Printf("warning: failed to sync agent %s into worker: %v", a.AgentID, err)
+				}
+			}
+		}
+	}
+
+	splitCSV := func(envKey string) []string {
+		raw := strings.TrimSpace(os.Getenv(envKey))
+		if raw == "" {
+			return nil
+		}
+		parts := strings.Split(raw, ",")
+		out := make([]string, 0, len(parts))
+		for _, p := range parts {
+			if t := strings.TrimSpace(p); t != "" {
+				out = append(out, t)
+			}
+		}
+		return out
+	}
+	rps := 100.0
+	if raw := strings.TrimSpace(os.Getenv("PAYGUARD_RATE_LIMIT_RPS")); raw != "" {
+		if v, err := strconv.ParseFloat(raw, 64); err == nil && v > 0 {
+			rps = v
+		}
+	}
+	burst := 200
+	if raw := strings.TrimSpace(os.Getenv("PAYGUARD_RATE_LIMIT_BURST")); raw != "" {
+		if v, err := strconv.Atoi(raw); err == nil && v > 0 {
+			burst = v
+		}
+	}
+
 	srv, err := server.NewWithOptions(backend, workerClient, logger, server.Options{
 		KeyManager:      km,
 		WebAuthn:        waSvc,
 		AgentSigMaxSkew: agentSigMaxSkew,
+		Provider:        mockProvider,
+		AnchorService:   anchorSvc,
+		AuditVerifier:   auditVerifier,
+		Security: server.SecurityConfig{
+			AllowedOrigins: splitCSV("PAYGUARD_CORS_ALLOWED_ORIGINS"),
+			AllowedHosts:   splitCSV("PAYGUARD_ALLOWED_HOSTS"),
+			RateLimitRPS:   rps,
+			RateLimitBurst: burst,
+			TLSEnabled:     tlsEnabled,
+		},
 	})
 	if err != nil {
 		return fmt.Errorf("failed to construct HTTP server: %w", err)
 	}
+
+	bgCtx, bgCancel := context.WithCancel(context.Background())
+	defer bgCancel()
+	if pgRepo != nil {
+		recWorker := recovery.NewWorker(pgRepo, mockProvider, recovery.Config{
+			Interval:       envDuration("PAYGUARD_RECOVERY_INTERVAL", 5*time.Second),
+			StaleSentAfter: envDuration("PAYGUARD_RECOVERY_STALE_AFTER", 10*time.Second),
+			Logger:         logger,
+		})
+		go recWorker.Start(bgCtx)
+	}
+	if anchorSvc != nil {
+		go anchorSvc.Start(bgCtx)
+	}
+
 	httpServer := &http.Server{
 		Addr:              *addr,
 		Handler:           srv.Handler(),
@@ -295,6 +435,17 @@ func run(logger *log.Logger) error {
 		ReadTimeout:       30 * time.Second,
 		WriteTimeout:      60 * time.Second,
 		IdleTimeout:       60 * time.Second,
+	}
+	if tlsEnabled {
+		httpServer.TLSConfig = &tls.Config{
+			MinVersion: tls.VersionTLS12,
+			CipherSuites: []uint16{
+				tls.TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384,
+				tls.TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384,
+				tls.TLS_ECDHE_ECDSA_WITH_CHACHA20_POLY1305,
+				tls.TLS_ECDHE_RSA_WITH_CHACHA20_POLY1305,
+			},
+		}
 	}
 
 	localStopCh, shutdownEventName, cleanupLocalShutdown, err := listenLocalShutdown()
@@ -324,10 +475,20 @@ func run(logger *log.Logger) error {
 		}
 	}()
 
-	logger.Printf("PAYGUARD gateway listening on http://%s (mode=%s storage=%s, simulated provider only)", *addr, km.Mode, storageLabel)
-	if err := httpServer.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
-		return fmt.Errorf("http server error: %w", err)
+	scheme := "http"
+	var serveErr error
+	if tlsEnabled {
+		scheme = "https"
+		logger.Printf("PAYGUARD gateway listening on %s://%s (mode=%s storage=%s, simulated provider only)", scheme, *addr, km.Mode, storageLabel)
+		serveErr = httpServer.ServeTLS(ln, tlsCert, tlsKey)
+	} else {
+		logger.Printf("PAYGUARD gateway listening on %s://%s (mode=%s storage=%s, simulated provider only)", scheme, *addr, km.Mode, storageLabel)
+		serveErr = httpServer.Serve(ln)
 	}
+	if serveErr != nil && !errors.Is(serveErr, http.ErrServerClosed) {
+		return fmt.Errorf("http server error: %w", serveErr)
+	}
+	bgCancel()
 	logger.Printf("HTTP server stopped; shutting down rust worker")
 	return nil
 }

@@ -166,6 +166,7 @@ pub fn mission_001() -> Mission {
         valid_until_unix_ts: MISSION_VALID_UNTIL_TS,
         permit_ttl_secs: 300,
         require_ap2_evidence: false,
+        require_seller_quote: false,
     }
 }
 
@@ -375,6 +376,7 @@ pub fn base_valid_request(tx_id: &str, idem_key: &str) -> AuthorizationRequest {
         approval_token: None,
         untrusted_agent_context: None,
         ap2_bundle: None,
+        seller_quote: None,
     }
 }
 

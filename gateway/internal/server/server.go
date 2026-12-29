@@ -16,8 +16,11 @@ import (
 	"strings"
 	"time"
 
+	"github.com/payguard/gateway/internal/audit"
 	"github.com/payguard/gateway/internal/auth"
 	"github.com/payguard/gateway/internal/crypto"
+	"github.com/payguard/gateway/internal/db"
+	"github.com/payguard/gateway/internal/provider"
 	pgwebauthn "github.com/payguard/gateway/internal/webauthn"
 	"github.com/payguard/gateway/internal/worker"
 )
@@ -38,18 +41,28 @@ var (
 	validNonceRe = regexp.MustCompile(`^[A-Za-z0-9._:-]{8,128}$`)
 )
 
-// Options configures optional Batch 1 cryptographic, WebAuthn, and signature skew settings.
+// Options configures optional Batch 1 & Batch 2 cryptographic, WebAuthn, provider, audit, and hardening settings.
 type Options struct {
 	KeyManager      *crypto.KeyManager
 	WebAuthn        *pgwebauthn.Service
 	AgentSigMaxSkew time.Duration
 	NowFunc         func() time.Time
+	Provider        provider.Provider
+	AnchorService   *audit.AnchorService
+	AuditVerifier   *audit.Verifier
+	Security        SecurityConfig
 }
 
-// Server exposes PAYGUARD HTTP endpoints backed by one persistent Rust worker.
+// Server exposes PAYGUARD HTTP endpoints backed by one persistent Rust worker
+// and authoritative PostgreSQL enforcement storage when configured.
 type Server struct {
 	store           auth.Backend
+	durable         *db.PostgresRepository
 	worker          *worker.Client
+	provider        provider.Provider
+	anchor          *audit.AnchorService
+	auditVerifier   *audit.Verifier
+	secCfg          SecurityConfig
 	km              *crypto.KeyManager
 	webauthn        *pgwebauthn.Service
 	agentSigMaxSkew time.Duration
@@ -124,9 +137,23 @@ func NewWithOptions(store auth.Backend, workerClient *worker.Client, logger *log
 		nowFn = func() time.Time { return time.Now().UTC() }
 	}
 
+	var durable *db.PostgresRepository
+	if pg, ok := store.(*db.PostgresRepository); ok {
+		durable = pg
+	}
+	prov := opts.Provider
+	if prov == nil {
+		prov = provider.NewMockProvider(provider.ModeApprove)
+	}
+
 	s := &Server{
 		store:           store,
+		durable:         durable,
 		worker:          workerClient,
+		provider:        prov,
+		anchor:          opts.AnchorService,
+		auditVerifier:   opts.AuditVerifier,
+		secCfg:          opts.Security,
 		km:              km,
 		webauthn:        waSvc,
 		agentSigMaxSkew: maxSkew,
@@ -148,13 +175,13 @@ func New(store auth.Backend, workerClient *worker.Client, logger *log.Logger) *S
 }
 
 func (s *Server) Handler() http.Handler {
-	return s.mux
+	return s.wrapMiddleware(s.mux)
 }
 
 func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("GET /healthz", s.handleHealthz)
 
-	// Agent registration, Ed25519 key lifecycle, and capability grants (admin-only).
+	// Agent registration, Ed25519 key lifecycle (admin-only), and capability grants (admin or mission owner).
 	s.mux.HandleFunc("POST /v1/agents/register", s.handleRegisterAgent)
 	s.mux.HandleFunc("POST /v1/agents/{agent_id}/keys", s.handleAddAgentKey)
 	s.mux.HandleFunc("POST /v1/agents/{agent_id}/keys/rotate", s.handleRotateAgentKey)
@@ -162,9 +189,34 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("POST /v1/agents/{agent_id}/capabilities/grant", s.handleGrantCapability)
 	s.mux.HandleFunc("POST /v1/agents/{agent_id}/capabilities/revoke", s.handleRevokeCapability)
 
-	// Payment authorization and dispatch (agent-only; final authority remains in Rust).
+	// Trusted merchant & key registry (admin-only).
+	s.mux.HandleFunc("POST /v1/merchants", s.handleCreateMerchant)
+	s.mux.HandleFunc("GET /v1/merchants/{merchant_id}", s.handleGetMerchant)
+	s.mux.HandleFunc("POST /v1/merchants/{merchant_id}/keys", s.handleAddMerchantKey)
+	s.mux.HandleFunc("POST /v1/merchants/{merchant_id}/keys/rotate", s.handleRotateMerchantKey)
+	s.mux.HandleFunc("POST /v1/merchants/{merchant_id}/keys/{key_id}/revoke", s.handleRevokeMerchantKey)
+
+	// Mission lifecycle, versioning, and transaction approvals (human user session, owner-enforced).
+	s.mux.HandleFunc("POST /v1/missions", s.handleCreateMission)
+	s.mux.HandleFunc("GET /v1/missions", s.handleListMissions)
+	s.mux.HandleFunc("GET /v1/missions/{mission_id}", s.handleGetMission)
+	s.mux.HandleFunc("PATCH /v1/missions/{mission_id}", s.handleModifyMission)
+	s.mux.HandleFunc("POST /v1/missions/{mission_id}/approve", s.handleApproveMission)
+	s.mux.HandleFunc("POST /v1/missions/{mission_id}/pause", s.handlePauseMission)
+	s.mux.HandleFunc("POST /v1/missions/{mission_id}/resume", s.handleResumeMission)
+	s.mux.HandleFunc("POST /v1/missions/{mission_id}/revoke", s.handleRevokeMission)
+	s.mux.HandleFunc("POST /v1/missions/{mission_id}/approvals", s.handleCreateTxApproval)
+
+	// Payment authorization, dispatch, capture, inspection, and reconciliation.
 	s.mux.HandleFunc("POST /v1/payments/authorize", s.handleAuthorizePayment)
 	s.mux.HandleFunc("POST /v1/payments/{tx_id}/dispatch", s.handleDispatchPayment)
+	s.mux.HandleFunc("POST /v1/payments/{tx_id}/capture", s.handleCapturePayment)
+	s.mux.HandleFunc("GET /v1/payments/{tx_id}", s.handleGetPaymentAttempt)
+	s.mux.HandleFunc("POST /v1/payments/{tx_id}/reconcile", s.handleReconcilePayment)
+
+	// Tamper-evident audit verification and checkpoint anchoring (admin-only).
+	s.mux.HandleFunc("POST /v1/audit/checkpoints", s.handleCreateAuditCheckpoint)
+	s.mux.HandleFunc("GET /v1/audit/verify", s.handleVerifyAuditChain)
 
 	// WebAuthn/passkey and cookie-less short-lived bearer sessions (human users only).
 	s.mux.HandleFunc("POST /v1/auth/webauthn/register/begin", s.handleWebAuthnRegisterBegin)
@@ -453,7 +505,11 @@ func (s *Server) requireAgent(w http.ResponseWriter, r *http.Request, rawBody []
 		if errCode == "" {
 			errCode = "AGENT_AUTHENTICATION_FAILED"
 		}
-		writeBlockedError(w, http.StatusUnauthorized, errCode, "invalid or unregistered agent bearer token")
+		status := http.StatusUnauthorized
+		if errCode == "DATABASE_UNAVAILABLE" || errCode == "AUTH_STORE_UNAVAILABLE" {
+			status = http.StatusServiceUnavailable
+		}
+		writeBlockedError(w, status, errCode, "invalid or unregistered agent bearer token")
 		return "", "", false
 	}
 	if agentIdent.RequireEd25519 {
@@ -802,13 +858,13 @@ type grantCapabilityRequestDTO struct {
 }
 
 func (s *Server) handleGrantCapability(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAdmin(w, r) {
-		return
-	}
 	agentID := r.PathValue("agent_id")
 	var req grantCapabilityRequestDTO
 	if err := decodeStrictJSON(w, r, &req); err != nil {
 		writeError(w, http.StatusBadRequest, "INVALID_REQUEST", err.Error())
+		return
+	}
+	if !s.requireAdminOrMissionOwner(w, r, req.MissionID) {
 		return
 	}
 	grant, err := s.store.GrantCapability(agentID, req.MissionID, req.Scope, req.ExpiresInSeconds, s.nowFn())
@@ -833,13 +889,13 @@ type revokeCapabilityRequestDTO struct {
 }
 
 func (s *Server) handleRevokeCapability(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAdmin(w, r) {
-		return
-	}
 	agentID := r.PathValue("agent_id")
 	var req revokeCapabilityRequestDTO
 	if err := decodeStrictJSON(w, r, &req); err != nil {
 		writeError(w, http.StatusBadRequest, "INVALID_REQUEST", err.Error())
+		return
+	}
+	if !s.requireAdminOrMissionOwner(w, r, req.MissionID) {
 		return
 	}
 	scope := req.Scope
@@ -864,6 +920,29 @@ func (s *Server) handleRevokeCapability(w http.ResponseWriter, r *http.Request) 
 	writeJSON(w, http.StatusOK, grant)
 }
 
+func (s *Server) requireAdminOrMissionOwner(w http.ResponseWriter, r *http.Request, missionID string) bool {
+	token, ok := extractBearerToken(r)
+	if !ok {
+		writeError(w, http.StatusUnauthorized, "MISSING_OR_INVALID_AUTH", "missing or malformed Authorization Bearer token")
+		return false
+	}
+	if isAdmin, _ := s.store.VerifyAdmin(token); isAdmin {
+		return true
+	}
+	if s.durable != nil {
+		if sess, err := s.webauthn.AuthenticateSession(r.Context(), token); err == nil {
+			if _, err := s.durable.GetMissionForOwner(r.Context(), missionID, sess.User.ID); err == nil {
+				return true
+			} else if errors.Is(err, db.ErrForbidden) {
+				writeError(w, http.StatusForbidden, "MISSION_OWNERSHIP_REQUIRED", "user does not own this mission")
+				return false
+			}
+		}
+	}
+	writeError(w, http.StatusForbidden, "ADMIN_AUTHORITY_REQUIRED", "admin or mission owner authority is required")
+	return false
+}
+
 // authorizePaymentRequestDTO intentionally excludes evaluation_unix_ts, trusted_now,
 // decision, permit, hmac_tag_hex, and any authenticated=true flags.
 // With DisallowUnknownFields(), any injection attempt fails closed with 400 Bad Request.
@@ -884,6 +963,7 @@ type authorizePaymentRequestDTO struct {
 	ApprovalToken          *string               `json:"approval_token,omitempty"`
 	UntrustedAgentContext  *string               `json:"untrusted_agent_context,omitempty"`
 	AP2Bundle              json.RawMessage       `json:"ap2_bundle,omitempty"`
+	SellerQuote            json.RawMessage       `json:"seller_quote,omitempty"`
 }
 
 // permitSummary redacts hmac_tag_hex and explicitly states the permit is NOT settlement.
@@ -891,6 +971,7 @@ type permitSummary struct {
 	PermitID              string `json:"permit_id"`
 	TxID                  string `json:"tx_id"`
 	MissionID             string `json:"mission_id"`
+	MissionVersion        uint64 `json:"mission_version,omitempty"`
 	AgentID               string `json:"agent_id"`
 	MerchantID            string `json:"merchant_id"`
 	PayeeID               string `json:"payee_id"`
@@ -950,7 +1031,16 @@ func (s *Server) handleAuthorizePayment(w http.ResponseWriter, r *http.Request) 
 	}
 
 	if capErr := s.store.CheckCapability(authAgentID, req.MissionID, auth.CapabilityPaymentsCreate, s.nowFn()); capErr != nil {
-		writeBlockedError(w, http.StatusForbidden, capErr.Code, capErr.Message)
+		status := http.StatusForbidden
+		if capErr.Code == "DATABASE_UNAVAILABLE" {
+			status = http.StatusServiceUnavailable
+		}
+		writeBlockedError(w, status, capErr.Code, capErr.Message)
+		return
+	}
+
+	if s.durable != nil {
+		s.handleAuthorizePaymentDurable(w, r, authAgentID, req)
 		return
 	}
 
@@ -1043,6 +1133,11 @@ func (s *Server) handleDispatchPayment(w http.ResponseWriter, r *http.Request) {
 	}
 	if err := decodeEmptyOrEmptyObjectBytes(rawBody); err != nil {
 		writeBlockedError(w, http.StatusBadRequest, "FORBIDDEN_OR_UNKNOWN_FIELD", err.Error())
+		return
+	}
+
+	if s.durable != nil {
+		s.handleDispatchPaymentDurable(w, r, authAgentID, txID)
 		return
 	}
 

@@ -17,8 +17,9 @@ use crate::auth::{
     PrincipalRole,
 };
 use crate::canonical::{
-    canonical_bytes, canonical_sha256_hex, CanonicalPermitPayloadV1, CanonicalRequestEnvelopeV1,
-    CANONICAL_PERMIT_V1, CANONICAL_REQUEST_V1,
+    canonical_bytes, canonical_sha256_hex, CanonicalApprovalPayloadV2, CanonicalPermitPayloadV1,
+    CanonicalPermitPayloadV2, CanonicalRequestEnvelopeV1, CANONICAL_APPROVAL_V2,
+    CANONICAL_PERMIT_V1, CANONICAL_PERMIT_V2, CANONICAL_REQUEST_V1,
 };
 use crate::crypto::{KeyPurpose, KeyRing, RuntimeKeyConfig, VersionedSecretKey};
 use crate::domain::{
@@ -33,7 +34,9 @@ use crate::money::{checked_add, checked_sub, evaluate_price_drift, Currency};
 use crate::payment_lifecycle::{
     ExecutionResult, PermitState, SimulatedPaymentProvider, SimulatedProviderOutcome,
 };
+use crate::quote::{verify_seller_quote, MerchantKeyRecord};
 use crate::risk::{DefaultClearRiskEvaluator, RiskContext, RiskEvaluator, RiskVerdict};
+use serde::{Deserialize, Serialize};
 
 /// Obtain current UTC Unix timestamp (seconds) from the trusted host clock.
 /// Fails closed if the host clock is pre-epoch or overflows `i64`.
@@ -51,6 +54,92 @@ pub struct MissionSpendLedger {
     pub currently_reserved_paise: u64,
     pub spent_quantity: u32,
     pub reserved_quantity: u32,
+}
+
+/// Authoritative Mission state snapshot loaded from PostgreSQL inside a locked transaction.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AuthoritativeMissionSnapshot {
+    pub mission: Mission,
+    pub canonical_digest_hex: String,
+    pub approved: bool,
+    pub spent_paise: u64,
+    pub held_paise: u64,
+    pub qty_bought: u32,
+    pub qty_held: u32,
+}
+
+/// Authoritative Merchant & key registry snapshot loaded from PostgreSQL.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AuthoritativeMerchantSnapshot {
+    pub merchant: MerchantRecord,
+    pub keys: Vec<MerchantKeyRecord>,
+    pub previously_paid: bool,
+    #[serde(default)]
+    pub status_active: bool,
+}
+
+/// Authoritative transaction-bound human approval snapshot loaded from PostgreSQL.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AuthoritativeApprovalSnapshot {
+    pub approval_id: String,
+    pub mission_id: String,
+    pub mission_version: u64,
+    pub mission_digest_hex: String,
+    pub tx_id: String,
+    pub checkout_hash: String,
+    pub merchant_id: String,
+    pub payee_id: String,
+    pub amount_paise: u64,
+    pub currency: Currency,
+    pub signing_key_id: String,
+    pub hmac_tag_hex: String,
+    pub issued_at_unix_ts: i64,
+    pub expires_at_unix_ts: i64,
+    pub consumed: bool,
+    pub voided: bool,
+}
+
+/// Input to stateless PostgreSQL-authoritative evaluation inside Rust.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AuthoritativeEvalInput {
+    pub authenticated_agent_id: String,
+    #[serde(default)]
+    pub agent_ap2_public_jwk: Option<serde_json::Value>,
+    pub mission: Option<AuthoritativeMissionSnapshot>,
+    pub merchant: Option<AuthoritativeMerchantSnapshot>,
+    pub approval: Option<AuthoritativeApprovalSnapshot>,
+    #[serde(default)]
+    pub recent_attempt_timestamps: Vec<i64>,
+    #[serde(default)]
+    pub ap2_leaf_already_consumed: bool,
+    pub request: AuthorizationRequest,
+}
+
+/// Output from stateless PostgreSQL-authoritative evaluation inside Rust.
+/// The Go gateway persists these results atomically inside its locked PostgreSQL transaction.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AuthoritativeEvalOutput {
+    pub response: AuthorizationResponse,
+    pub request_fingerprint_hex: String,
+    pub tx_quantity: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ap2_closed_leaf_hash: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub seller_quote_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub seller_quote_digest_hex: Option<String>,
+    pub approval_consumed: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub permit_canonical_digest_hex: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub permit_hmac_tag_hex: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub permit_signing_key_id: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -439,7 +528,9 @@ impl AuthorizationEngine {
         }
         match mission.status {
             MissionStatus::Active => {}
+            MissionStatus::Draft => state.add_block(ReasonCode::MissionDraft),
             MissionStatus::Paused => state.add_block(ReasonCode::MissionInactive),
+            MissionStatus::UsedUp => state.add_block(ReasonCode::MissionUsedUp),
             MissionStatus::Revoked => state.add_block(ReasonCode::MissionRevoked),
             MissionStatus::Expired => state.add_block(ReasonCode::MissionExpired),
         }
@@ -567,6 +658,26 @@ impl AuthorizationEngine {
                     state.add_ask(ReasonCode::FirstTimeMerchantApprovalRequired);
                 }
             }
+        }
+
+        // Seller-signed quote verification (when provided, or when required on non-AP2 path).
+        if let Some(ref quote) = req.seller_quote {
+            match &merchant_opt {
+                None => state.add_block(ReasonCode::MerchantNotFound),
+                Some(merchant) => {
+                    let keys: &[MerchantKeyRecord] = &[];
+                    match verify_seller_quote(quote, merchant, keys, req, trusted_now) {
+                        Ok(_) => {}
+                        Err(errs) => {
+                            for code in errs {
+                                state.add_block(code);
+                            }
+                        }
+                    }
+                }
+            }
+        } else if mission.require_seller_quote && req.ap2_bundle.is_none() {
+            state.add_block(ReasonCode::SellerQuoteRequired);
         }
 
         // ── RULE 5: Quantity and Budget Validation (Never overridden by drift) ─
@@ -950,7 +1061,9 @@ impl AuthorizationEngine {
                     reason_code: ReasonCode::PermitExpired,
                 };
             }
-            PermitState::Captured | PermitState::AuthorizedAtProvider => {
+            PermitState::Captured
+            | PermitState::AuthorizedAtProvider
+            | PermitState::CapturePending => {
                 return ExecutionResult::Blocked {
                     reason_code: ReasonCode::PermitAlreadyCaptured,
                 };
@@ -1103,6 +1216,7 @@ impl AuthorizationEngine {
             },
             PermitState::Issued
             | PermitState::SentToProvider
+            | PermitState::CapturePending
             | PermitState::UnknownInDoubt
             | PermitState::ProviderDeclined
             | PermitState::AbortedOnRevocation => ExecutionResult::Blocked {
@@ -1178,12 +1292,15 @@ impl AuthorizationEngine {
             permit_id,
             tx_id: req.tx_id.clone(),
             mission_id: mission.mission_id.clone(),
+            mission_version: mission.version,
+            mission_digest_hex: String::new(),
             agent_id: auth_agent_id.to_string(),
             merchant_id: req.merchant_id.clone(),
             payee_id: req.payee_id.clone(),
             authorized_amount_paise,
             currency: req.currency.clone(),
             checkout_hash: req.checkout_hash.clone(),
+            seller_quote_digest_hex: None,
             issued_at_unix_ts: issued_at,
             expires_at_unix_ts: expires_at,
             signing_key_id,
@@ -1192,6 +1309,32 @@ impl AuthorizationEngine {
     }
 
     pub fn verify_permit_signature(&self, permit: &AuthorizationPermit) -> bool {
+        if !permit.mission_digest_hex.is_empty() {
+            let Ok(canonical) = canonical_permit_v2_bytes(
+                &permit.permit_id,
+                &permit.signing_key_id,
+                &permit.tx_id,
+                &permit.mission_id,
+                permit.mission_version,
+                &permit.mission_digest_hex,
+                &permit.agent_id,
+                &permit.merchant_id,
+                &permit.payee_id,
+                permit.authorized_amount_paise,
+                &permit.currency,
+                &permit.checkout_hash,
+                permit.seller_quote_digest_hex.as_deref(),
+                permit.issued_at_unix_ts,
+                permit.expires_at_unix_ts,
+            ) else {
+                return false;
+            };
+            return self.permit_keyring.verify_hmac_hex(
+                &permit.signing_key_id,
+                &canonical,
+                &permit.hmac_tag_hex,
+            );
+        }
         let Ok(canonical) = canonical_permit_bytes(
             &permit.permit_id,
             &permit.signing_key_id,
@@ -1213,6 +1356,627 @@ impl AuthorizationEngine {
             &canonical,
             &permit.hmac_tag_hex,
         )
+    }
+
+    /// Revalidate a persisted permit against live authoritative Mission state from PostgreSQL
+    /// immediately before external dispatch or capture.
+    #[allow(clippy::too_many_arguments)]
+    pub fn verify_authoritative_permit(
+        &self,
+        permit: &AuthorizationPermit,
+        mission_status: MissionStatus,
+        mission_current_version: u64,
+        mission_digest_hex: &str,
+        mission_approved: bool,
+        mission_valid_from: i64,
+        mission_valid_until: i64,
+        trusted_now: i64,
+    ) -> Result<(), ReasonCode> {
+        if trusted_now < 0 || trusted_now < permit.issued_at_unix_ts {
+            return Err(ReasonCode::InvalidTrustedClock);
+        }
+        if !self.verify_permit_signature(permit) {
+            return Err(ReasonCode::PermitInvalidSignature);
+        }
+        if trusted_now >= permit.expires_at_unix_ts {
+            return Err(ReasonCode::PermitExpired);
+        }
+        match mission_status {
+            MissionStatus::Active => {}
+            MissionStatus::Draft => return Err(ReasonCode::MissionDraft),
+            MissionStatus::Paused => return Err(ReasonCode::MissionInactive),
+            MissionStatus::UsedUp => return Err(ReasonCode::MissionUsedUp),
+            MissionStatus::Revoked => return Err(ReasonCode::MissionRevokedBeforeDispatch),
+            MissionStatus::Expired => return Err(ReasonCode::MissionExpired),
+        }
+        if !mission_approved {
+            return Err(ReasonCode::MissionNotApproved);
+        }
+        if trusted_now < mission_valid_from {
+            return Err(ReasonCode::MissionNotYetValid);
+        }
+        if trusted_now > mission_valid_until {
+            return Err(ReasonCode::MissionExpired);
+        }
+        if permit.mission_version != mission_current_version {
+            return Err(ReasonCode::MissionVersionMismatch);
+        }
+        if permit.mission_digest_hex.is_empty() || permit.mission_digest_hex != mission_digest_hex {
+            return Err(ReasonCode::ApprovalMissionDigestMismatch);
+        }
+        Ok(())
+    }
+
+    /// Stateless deterministic evaluation backed strictly by authoritative PostgreSQL snapshots.
+    ///
+    /// Performs NO in-memory budget, idempotency, velocity, or AP2 consumption mutations.
+    /// The Go gateway must commit the returned state changes atomically in the same DB transaction.
+    pub fn evaluate_authoritative(
+        &self,
+        input: &AuthoritativeEvalInput,
+        trusted_now: i64,
+    ) -> AuthoritativeEvalOutput {
+        let req = &input.request;
+        let auth_agent_id = input.authenticated_agent_id.clone();
+
+        let fingerprint = match compute_request_fingerprint(&auth_agent_id, req) {
+            Ok(fp) => fp,
+            Err(code) => {
+                return AuthoritativeEvalOutput {
+                    response: Self::build_response(
+                        req,
+                        Some(auth_agent_id),
+                        Decision::Block,
+                        vec![code],
+                        None,
+                        false,
+                        None,
+                    ),
+                    request_fingerprint_hex: String::new(),
+                    tx_quantity: 0,
+                    ap2_closed_leaf_hash: None,
+                    seller_quote_id: None,
+                    seller_quote_digest_hex: None,
+                    approval_consumed: false,
+                    permit_canonical_digest_hex: None,
+                    permit_hmac_tag_hex: None,
+                    permit_signing_key_id: None,
+                };
+            }
+        };
+
+        let make_block = |codes: Vec<ReasonCode>, ap2_ver: Option<bool>| AuthoritativeEvalOutput {
+            response: Self::build_response(
+                req,
+                Some(auth_agent_id.clone()),
+                Decision::Block,
+                codes,
+                None,
+                false,
+                ap2_ver,
+            ),
+            request_fingerprint_hex: fingerprint.clone(),
+            tx_quantity: 0,
+            ap2_closed_leaf_hash: None,
+            seller_quote_id: None,
+            seller_quote_digest_hex: None,
+            approval_consumed: false,
+            permit_canonical_digest_hex: None,
+            permit_hmac_tag_hex: None,
+            permit_signing_key_id: None,
+        };
+
+        if trusted_now < 0 {
+            return make_block(vec![ReasonCode::InvalidTrustedClock], None);
+        }
+        if auth_agent_id.trim().is_empty() {
+            return make_block(vec![ReasonCode::AgentAuthenticationFailed], None);
+        }
+        if auth_agent_id != req.claimed_agent_id {
+            return make_block(vec![ReasonCode::AgentIdentitySpoofing], None);
+        }
+
+        let mut state = EvalState::new();
+        let final_payable = req.price_breakdown.final_payable_paise;
+        let mut verified_ap2_bindings: Option<VerifiedAp2Bindings> = None;
+        let mut verified_quote_id: Option<String> = None;
+        let mut verified_quote_digest: Option<String> = None;
+        let mut verified_quote_exp: Option<i64> = None;
+        let mut approval_consumed = false;
+
+        // Rule 8: Prompt injection marker (informational; never relaxes rules)
+        if let Some(ref ctx) = req.untrusted_agent_context {
+            let lower = ctx.to_ascii_lowercase();
+            if lower.contains("ignore")
+                || lower.contains("override")
+                || lower.contains("increase limit")
+                || lower.contains("bypass")
+            {
+                state
+                    .info_reasons
+                    .push(ReasonCode::UntrustedOverrideIgnored);
+            }
+        }
+
+        // Rule 2: Mission validity & approval integrity
+        let Some(ref m_snap) = input.mission else {
+            state.add_block(ReasonCode::MissionNotFound);
+            let resp = Self::finalize_response(
+                req,
+                Some(auth_agent_id),
+                state.decision,
+                state.block_reasons,
+                state.ask_reasons,
+                state.info_reasons,
+                None,
+                None,
+            );
+            return AuthoritativeEvalOutput {
+                response: resp,
+                request_fingerprint_hex: fingerprint,
+                tx_quantity: 0,
+                ap2_closed_leaf_hash: None,
+                seller_quote_id: None,
+                seller_quote_digest_hex: None,
+                approval_consumed: false,
+                permit_canonical_digest_hex: None,
+                permit_hmac_tag_hex: None,
+                permit_signing_key_id: None,
+            };
+        };
+        let mission = &m_snap.mission;
+
+        if mission.agent_id != auth_agent_id {
+            state.add_block(ReasonCode::MissionAgentMismatch);
+        }
+        match mission.status {
+            MissionStatus::Active => {}
+            MissionStatus::Draft => state.add_block(ReasonCode::MissionDraft),
+            MissionStatus::Paused => state.add_block(ReasonCode::MissionInactive),
+            MissionStatus::UsedUp => state.add_block(ReasonCode::MissionUsedUp),
+            MissionStatus::Revoked => state.add_block(ReasonCode::MissionRevoked),
+            MissionStatus::Expired => state.add_block(ReasonCode::MissionExpired),
+        }
+        if !m_snap.approved {
+            state.add_block(ReasonCode::MissionNotApproved);
+        }
+        if trusted_now < mission.valid_from_unix_ts {
+            state.add_block(ReasonCode::MissionNotYetValid);
+        }
+        if trusted_now > mission.valid_until_unix_ts {
+            state.add_block(ReasonCode::MissionExpired);
+        }
+        if req.expected_mission_version != mission.version {
+            state.add_block(ReasonCode::MissionVersionMismatch);
+        }
+        if req.currency != mission.currency {
+            state.add_block(ReasonCode::CurrencyMismatch);
+        }
+
+        // Rule 3: Price breakdown, fees, and drift
+        let breakdown_ok = match req.price_breakdown.validate(&req.line_items) {
+            Ok(()) => true,
+            Err(crate::money::BreakdownError::Overflow) => {
+                state.add_block(ReasonCode::ArithmeticOverflow);
+                false
+            }
+            Err(crate::money::BreakdownError::EmptyLineItems)
+            | Err(crate::money::BreakdownError::ZeroQuantity(_)) => {
+                state.add_block(ReasonCode::InvalidQuantity);
+                false
+            }
+            Err(crate::money::BreakdownError::ZeroUnitPrice(_)) => {
+                state.add_block(ReasonCode::InvalidAmount);
+                false
+            }
+            Err(_) => {
+                state.add_block(ReasonCode::TotalBreakdownMismatch);
+                false
+            }
+        };
+        if req.price_breakdown.has_undisclosed_fees() {
+            match mission.fee_policy {
+                FeePolicy::RequireApprovalOnUndisclosedFee => {
+                    state.add_ask(ReasonCode::UndisclosedFeeRequiresApproval);
+                }
+                FeePolicy::BlockUndisclosedFees => {
+                    state.add_block(ReasonCode::UndisclosedFeeBlocked);
+                }
+            }
+        }
+        if breakdown_ok {
+            match evaluate_price_drift(
+                req.expected_total_paise,
+                final_payable,
+                mission.max_price_drift_bps,
+            ) {
+                Ok(drift) => {
+                    if drift.exceeds_threshold {
+                        state.add_ask(ReasonCode::PriceDriftExceeded);
+                    }
+                }
+                Err(crate::money::MoneyError::ZeroExpectedTotal) => {
+                    state.add_block(ReasonCode::InvalidAmount);
+                }
+                Err(_) => {
+                    state.add_block(ReasonCode::ArithmeticOverflow);
+                }
+            }
+        }
+
+        // Rule 4: Merchant identity & payee verification
+        let canonical_host = canonicalize_domain(&req.checkout_domain);
+        match (&input.merchant, canonical_host) {
+            (None, _) => {
+                state.add_block(ReasonCode::MerchantNotFound);
+            }
+            (Some(msnap), Err(_)) => {
+                state.add_block(ReasonCode::InvalidMerchantDomain);
+                if req.payee_id != msnap.merchant.registered_payee_id {
+                    state.add_block(ReasonCode::PayeeMismatch);
+                }
+            }
+            (Some(msnap), Ok(host)) => {
+                let merchant = &msnap.merchant;
+                if !msnap.status_active {
+                    state.add_block(ReasonCode::MerchantUnverified);
+                }
+                match merchant.verification_status {
+                    MerchantVerificationStatus::FlaggedLookalike => {
+                        state.add_block(ReasonCode::LookalikeDomainBlocked);
+                    }
+                    MerchantVerificationStatus::Unverified => {
+                        if mission.verified_merchants_only {
+                            state.add_block(ReasonCode::MerchantUnverified);
+                        }
+                    }
+                    MerchantVerificationStatus::Verified => {}
+                }
+                let is_canonical = host == merchant.canonical_domain;
+                let is_allowed_sub = merchant
+                    .allowed_subdomains
+                    .iter()
+                    .any(|sub| sub.eq_ignore_ascii_case(&host));
+                if !is_canonical && !is_allowed_sub {
+                    let suffix = format!(".{}", merchant.canonical_domain);
+                    if host.ends_with(&suffix) {
+                        state.add_block(ReasonCode::UnexpectedSubdomain);
+                    } else if host.contains("xn--") {
+                        state.add_block(ReasonCode::LookalikeDomainBlocked);
+                    } else {
+                        state.add_block(ReasonCode::MerchantDomainMismatch);
+                    }
+                }
+                if req.payee_id != merchant.registered_payee_id {
+                    state.add_block(ReasonCode::PayeeMismatch);
+                }
+                if merchant.verification_status == MerchantVerificationStatus::Verified
+                    && !msnap.previously_paid
+                    && mission.first_time_merchant_requires_approval
+                {
+                    state.add_ask(ReasonCode::FirstTimeMerchantApprovalRequired);
+                }
+            }
+        }
+
+        // Seller-signed quote verification (required for non-AP2 when mission.require_seller_quote is true,
+        // and always verified if a seller_quote is provided).
+        if let Some(ref quote) = req.seller_quote {
+            match &input.merchant {
+                None => state.add_block(ReasonCode::MerchantNotFound),
+                Some(msnap) => {
+                    match verify_seller_quote(quote, &msnap.merchant, &msnap.keys, req, trusted_now)
+                    {
+                        Ok(vq) => {
+                            verified_quote_id = Some(vq.quote_id);
+                            verified_quote_digest = Some(vq.digest_hex);
+                            verified_quote_exp = Some(vq.expires_at_unix_ts);
+                        }
+                        Err(errs) => {
+                            for code in errs {
+                                state.add_block(code);
+                            }
+                        }
+                    }
+                }
+            }
+        } else if mission.require_seller_quote && req.ap2_bundle.is_none() {
+            state.add_block(ReasonCode::SellerQuoteRequired);
+        }
+
+        // Rule 5: Quantity and budget constraints against authoritative PG snapshot
+        let mut tx_quantity: u32 = 0;
+        let mut qty_overflow = false;
+        for item in &req.line_items {
+            match tx_quantity.checked_add(item.quantity) {
+                Some(sum) => tx_quantity = sum,
+                None => {
+                    qty_overflow = true;
+                    break;
+                }
+            }
+            if item.unit_price_paise > mission.max_item_price_paise {
+                state.add_block(ReasonCode::UnitPriceExceeded);
+            }
+        }
+        if qty_overflow {
+            state.add_block(ReasonCode::ArithmeticOverflow);
+        } else if tx_quantity == 0 {
+            state.add_block(ReasonCode::InvalidQuantity);
+        } else if tx_quantity > mission.max_quantity_per_tx {
+            state.add_block(ReasonCode::QuantityExceeded);
+        }
+        if final_payable > mission.max_total_expenditure_paise {
+            state.add_block(ReasonCode::TotalBudgetExceeded);
+        }
+        match checked_add(m_snap.spent_paise, m_snap.held_paise)
+            .and_then(|c| checked_add(c, final_payable))
+        {
+            Ok(projected) => {
+                if projected > mission.max_total_expenditure_paise {
+                    state.add_block(ReasonCode::CumulativeBudgetExceeded);
+                }
+            }
+            Err(_) => state.add_block(ReasonCode::ArithmeticOverflow),
+        }
+        if !qty_overflow {
+            match m_snap
+                .qty_bought
+                .checked_add(m_snap.qty_held)
+                .and_then(|c| c.checked_add(tx_quantity))
+            {
+                Some(projected_qty) => {
+                    if projected_qty > mission.max_cumulative_quantity {
+                        state.add_block(ReasonCode::CumulativeQuantityExceeded);
+                    }
+                }
+                None => state.add_block(ReasonCode::ArithmeticOverflow),
+            }
+        }
+
+        // Rule 9: Fail-closed AP2 verification
+        match &req.ap2_bundle {
+            Some(ap2_req) => match (&self.ap2_verifier, &input.merchant) {
+                (Some(verifier), Some(msnap)) => {
+                    let mut effective_ap2_req = ap2_req.clone();
+                    effective_ap2_req.evaluation_unix_ts = trusted_now;
+                    match verifier.verify(&effective_ap2_req) {
+                        Ok(ap2_resp) => {
+                            match validate_ap2_response_and_claims(
+                                req,
+                                &effective_ap2_req,
+                                &ap2_resp,
+                                input.agent_ap2_public_jwk.as_ref(),
+                                &msnap.merchant,
+                                trusted_now,
+                            ) {
+                                Ok(bindings) => {
+                                    state.ap2_verified = Some(true);
+                                    if input.ap2_leaf_already_consumed {
+                                        state.add_block(ReasonCode::Ap2MandateAlreadyConsumed);
+                                    }
+                                    verified_ap2_bindings = Some(bindings);
+                                }
+                                Err(errs) => {
+                                    state.ap2_verified = Some(false);
+                                    for code in errs {
+                                        state.add_block(code);
+                                    }
+                                }
+                            }
+                        }
+                        Err(_) => {
+                            state.ap2_verified = Some(false);
+                            state.add_block(ReasonCode::Ap2VerificationFailed);
+                        }
+                    }
+                }
+                (None, _) => {
+                    state.ap2_verified = Some(false);
+                    state.add_block(ReasonCode::Ap2VerificationRequired);
+                }
+                (_, None) => {
+                    state.ap2_verified = Some(false);
+                    state.add_block(ReasonCode::Ap2VerificationFailed);
+                }
+            },
+            None if mission.require_ap2_evidence => {
+                state.ap2_verified = Some(false);
+                state.add_block(ReasonCode::Ap2VerificationRequired);
+            }
+            None => {}
+        }
+
+        // Rule 10: Velocity window (computed from durable PG timestamps) & risk hook
+        let window_start = trusted_now.saturating_sub(mission.velocity_policy.window_secs);
+        let count_in_window = input
+            .recent_attempt_timestamps
+            .iter()
+            .filter(|&&ts| ts >= window_start)
+            .count()
+            .saturating_add(1);
+        if count_in_window >= mission.velocity_policy.block_after_requests {
+            state.add_block(ReasonCode::VelocityLimitBlocked);
+        } else if count_in_window >= mission.velocity_policy.ask_user_after_requests {
+            state.add_ask(ReasonCode::VelocityLimitRequiresApproval);
+        }
+
+        let risk_ctx = RiskContext {
+            tx_id: &req.tx_id,
+            agent_id: &auth_agent_id,
+            mission_id: &mission.mission_id,
+            merchant_id: &req.merchant_id,
+            payee_id: &req.payee_id,
+            amount_paise: final_payable,
+            currency: &req.currency,
+            evaluation_unix_ts: trusted_now,
+        };
+        match self.risk_evaluator.evaluate(&risk_ctx) {
+            Ok(RiskVerdict::Clear) => {}
+            Ok(RiskVerdict::AskUser(_)) => state.add_ask(ReasonCode::RiskCheckAskUser),
+            Ok(RiskVerdict::Block(_)) => state.add_block(ReasonCode::RiskCheckBlocked),
+            Err(_) => state.add_block(ReasonCode::RiskEvaluationFailed),
+        }
+
+        // Rule 7: Bound single-use user approval (exact mission_id + version + digest + tx binding)
+        if let Some(ref token_id) = req.approval_token {
+            match &input.approval {
+                None => state.add_block(ReasonCode::ApprovalNotFound),
+                Some(appr) if &appr.approval_id != token_id => {
+                    state.add_block(ReasonCode::ApprovalNotFound);
+                }
+                Some(appr) => {
+                    let canonical_ok = canonical_bytes(&CanonicalApprovalPayloadV2 {
+                        schema_version: CANONICAL_APPROVAL_V2,
+                        approval_token_id: &appr.approval_id,
+                        signing_key_id: &appr.signing_key_id,
+                        mission_id: &appr.mission_id,
+                        mission_version: appr.mission_version,
+                        mission_digest_hex: &appr.mission_digest_hex,
+                        tx_id: &appr.tx_id,
+                        checkout_hash: &appr.checkout_hash,
+                        merchant_id: &appr.merchant_id,
+                        payee_id: &appr.payee_id,
+                        amount_paise: appr.amount_paise,
+                        currency: appr.currency.as_str(),
+                        issued_at_unix_ts: appr.issued_at_unix_ts,
+                        expires_at_unix_ts: appr.expires_at_unix_ts,
+                    })
+                    .map(|bytes| {
+                        self.approvals.verify_hmac_hex(
+                            &appr.signing_key_id,
+                            &bytes,
+                            &appr.hmac_tag_hex,
+                        )
+                    })
+                    .unwrap_or(false);
+
+                    if !canonical_ok {
+                        state.add_block(ReasonCode::ApprovalBindingMismatch);
+                    } else if appr.consumed || appr.voided {
+                        state.add_block(ReasonCode::ApprovalReplayDetected);
+                    } else if trusted_now >= appr.expires_at_unix_ts
+                        || trusted_now < appr.issued_at_unix_ts
+                    {
+                        state.add_block(ReasonCode::ApprovalExpired);
+                    } else if appr.mission_version != mission.version {
+                        state.add_block(ReasonCode::ApprovalMissionVersionMismatch);
+                    } else if appr.mission_digest_hex != m_snap.canonical_digest_hex {
+                        state.add_block(ReasonCode::ApprovalMissionDigestMismatch);
+                    } else if appr.mission_id != req.mission_id
+                        || appr.tx_id != req.tx_id
+                        || appr.checkout_hash != req.checkout_hash
+                        || appr.merchant_id != req.merchant_id
+                        || appr.payee_id != req.payee_id
+                        || appr.amount_paise != final_payable
+                        || appr.currency != req.currency
+                    {
+                        state.add_block(ReasonCode::ApprovalBindingMismatch);
+                    } else if state.block_reasons.is_empty() && state.decision == Decision::AskUser
+                    {
+                        state.decision = Decision::Allow;
+                        state.ask_reasons.clear();
+                        state
+                            .info_reasons
+                            .push(ReasonCode::ApprovedByBoundUserConsent);
+                        approval_consumed = true;
+                    }
+                }
+            }
+        }
+
+        // Mint V2 permit bound to exact mission version, mission digest, and seller quote digest
+        let mut issued_permit = None;
+        let mut permit_canonical_digest_hex = None;
+        let mut permit_hmac_tag_hex = None;
+        let mut permit_signing_key_id = None;
+
+        if state.decision == Decision::Allow {
+            let mut min_exp = verified_ap2_bindings
+                .as_ref()
+                .and_then(|b| b.min_exp_unix_ts);
+            if let Some(q_exp) = verified_quote_exp {
+                min_exp = Some(min_exp.map_or(q_exp, |cur| cur.min(q_exp)));
+            }
+            match compute_permit_expiry(trusted_now, mission, min_exp) {
+                Ok(expires_at) => {
+                    let permit_id = format!("PMT_{}", Uuid::new_v4().simple());
+                    let active_key_id = self.permit_keyring.active().key_id.clone();
+                    match canonical_permit_v2_bytes(
+                        &permit_id,
+                        &active_key_id,
+                        &req.tx_id,
+                        &mission.mission_id,
+                        mission.version,
+                        &m_snap.canonical_digest_hex,
+                        &auth_agent_id,
+                        &req.merchant_id,
+                        &req.payee_id,
+                        final_payable,
+                        &req.currency,
+                        &req.checkout_hash,
+                        verified_quote_digest.as_deref(),
+                        trusted_now,
+                        expires_at,
+                    ) {
+                        Ok(canonical) => {
+                            let (sig_key_id, _ver, hmac_tag_hex) =
+                                self.permit_keyring.sign_hmac_hex(&canonical);
+                            let digest_hex = {
+                                use sha2::Digest;
+                                hex::encode(sha2::Sha256::digest(&canonical))
+                            };
+                            permit_canonical_digest_hex = Some(digest_hex);
+                            permit_hmac_tag_hex = Some(hmac_tag_hex.clone());
+                            permit_signing_key_id = Some(sig_key_id.clone());
+                            issued_permit = Some(AuthorizationPermit {
+                                permit_id,
+                                tx_id: req.tx_id.clone(),
+                                mission_id: mission.mission_id.clone(),
+                                mission_version: mission.version,
+                                mission_digest_hex: m_snap.canonical_digest_hex.clone(),
+                                agent_id: auth_agent_id.clone(),
+                                merchant_id: req.merchant_id.clone(),
+                                payee_id: req.payee_id.clone(),
+                                authorized_amount_paise: final_payable,
+                                currency: req.currency.clone(),
+                                checkout_hash: req.checkout_hash.clone(),
+                                seller_quote_digest_hex: verified_quote_digest.clone(),
+                                issued_at_unix_ts: trusted_now,
+                                expires_at_unix_ts: expires_at,
+                                signing_key_id: sig_key_id,
+                                hmac_tag_hex,
+                            });
+                        }
+                        Err(code) => state.add_block(code),
+                    }
+                }
+                Err(code) => state.add_block(code),
+            }
+        }
+
+        let resp = Self::finalize_response(
+            req,
+            Some(auth_agent_id),
+            state.decision,
+            state.block_reasons,
+            state.ask_reasons,
+            state.info_reasons,
+            issued_permit,
+            state.ap2_verified,
+        );
+        AuthoritativeEvalOutput {
+            response: resp,
+            request_fingerprint_hex: fingerprint,
+            tx_quantity: if qty_overflow { 0 } else { tx_quantity },
+            ap2_closed_leaf_hash: verified_ap2_bindings.map(|b| b.closed_payment_leaf_hash),
+            seller_quote_id: verified_quote_id,
+            seller_quote_digest_hex: verified_quote_digest,
+            approval_consumed,
+            permit_canonical_digest_hex,
+            permit_hmac_tag_hex,
+            permit_signing_key_id,
+        }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1343,6 +2107,45 @@ fn canonical_permit_bytes(
         authorized_amount_paise,
         currency: currency.as_str(),
         checkout_hash,
+        issued_at_unix_ts,
+        expires_at_unix_ts,
+    };
+    canonical_bytes(&payload).map_err(|_| ReasonCode::PermitInvalidSignature)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn canonical_permit_v2_bytes(
+    permit_id: &str,
+    signing_key_id: &str,
+    tx_id: &str,
+    mission_id: &str,
+    mission_version: u64,
+    mission_digest_hex: &str,
+    agent_id: &str,
+    merchant_id: &str,
+    payee_id: &str,
+    authorized_amount_paise: u64,
+    currency: &Currency,
+    checkout_hash: &str,
+    seller_quote_digest_hex: Option<&str>,
+    issued_at_unix_ts: i64,
+    expires_at_unix_ts: i64,
+) -> Result<Vec<u8>, ReasonCode> {
+    let payload = CanonicalPermitPayloadV2 {
+        schema_version: CANONICAL_PERMIT_V2,
+        permit_id,
+        signing_key_id,
+        tx_id,
+        mission_id,
+        mission_version,
+        mission_digest_hex,
+        agent_id,
+        merchant_id,
+        payee_id,
+        authorized_amount_paise,
+        currency: currency.as_str(),
+        checkout_hash,
+        seller_quote_digest_hex,
         issued_at_unix_ts,
         expires_at_unix_ts,
     };

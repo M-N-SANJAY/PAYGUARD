@@ -194,8 +194,8 @@ func TestMigrationsUpIdempotentStatusAndDown(t *testing.T) {
 	if err != nil {
 		t.Fatalf("first MigrateUp: %v", err)
 	}
-	if applied != 3 {
-		t.Fatalf("expected 3 applied migrations, got %d", applied)
+	if applied != 4 {
+		t.Fatalf("expected 4 applied migrations, got %d", applied)
 	}
 
 	appliedAgain, err := migrator.MigrateUp(ctx)
@@ -210,8 +210,8 @@ func TestMigrationsUpIdempotentStatusAndDown(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Status: %v", err)
 	}
-	if len(statuses) != 3 {
-		t.Fatalf("expected 3 migration statuses, got %d", len(statuses))
+	if len(statuses) != 4 {
+		t.Fatalf("expected 4 migration statuses, got %d", len(statuses))
 	}
 	for _, st := range statuses {
 		if !st.Applied || st.Checksum == "" || st.AppliedAt == nil {
@@ -227,16 +227,16 @@ func TestMigrationsUpIdempotentStatusAndDown(t *testing.T) {
 	if err != nil {
 		t.Fatalf("MigrateDown(0): %v", err)
 	}
-	if rolledBack != 3 {
-		t.Fatalf("expected 3 rolled back, got %d", rolledBack)
+	if rolledBack != 4 {
+		t.Fatalf("expected 4 rolled back, got %d", rolledBack)
 	}
 
 	reapplied, err := migrator.MigrateUp(ctx)
 	if err != nil {
 		t.Fatalf("re-apply MigrateUp: %v", err)
 	}
-	if reapplied != 3 {
-		t.Fatalf("expected 3 re-applied, got %d", reapplied)
+	if reapplied != 4 {
+		t.Fatalf("expected 4 re-applied, got %d", reapplied)
 	}
 }
 

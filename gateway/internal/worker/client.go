@@ -77,6 +77,7 @@ type RustAuthorizationRequest struct {
 	ApprovalToken          *string         `json:"approval_token"`
 	UntrustedAgentContext  *string         `json:"untrusted_agent_context"`
 	AP2Bundle              json.RawMessage `json:"ap2_bundle"`
+	SellerQuote            json.RawMessage `json:"seller_quote,omitempty"`
 }
 
 // HealthPayload matches WorkerHealthPayload in crates/payguard-cli/src/worker.rs.
@@ -97,18 +98,22 @@ type AgentRegisteredPayload struct {
 // RustPermit matches payguard_core::domain::AuthorizationPermit.
 // The HMAC tag is decoded internally and MUST NOT be exposed to agents by the gateway.
 type RustPermit struct {
-	PermitID              string `json:"permit_id"`
-	TxID                  string `json:"tx_id"`
-	MissionID             string `json:"mission_id"`
-	AgentID               string `json:"agent_id"`
-	MerchantID            string `json:"merchant_id"`
-	PayeeID               string `json:"payee_id"`
-	AuthorizedAmountPaise uint64 `json:"authorized_amount_paise"`
-	Currency              string `json:"currency"`
-	CheckoutHash          string `json:"checkout_hash"`
-	IssuedAtUnixTS        int64  `json:"issued_at_unix_ts"`
-	ExpiresAtUnixTS       int64  `json:"expires_at_unix_ts"`
-	HMACTagHex            string `json:"hmac_tag_hex"`
+	PermitID              string  `json:"permit_id"`
+	TxID                  string  `json:"tx_id"`
+	MissionID             string  `json:"mission_id"`
+	MissionVersion        uint64  `json:"mission_version,omitempty"`
+	MissionDigestHex      string  `json:"mission_digest_hex,omitempty"`
+	AgentID               string  `json:"agent_id"`
+	MerchantID            string  `json:"merchant_id"`
+	PayeeID               string  `json:"payee_id"`
+	AuthorizedAmountPaise uint64  `json:"authorized_amount_paise"`
+	Currency              string  `json:"currency"`
+	CheckoutHash          string  `json:"checkout_hash"`
+	SellerQuoteDigestHex  *string `json:"seller_quote_digest_hex,omitempty"`
+	IssuedAtUnixTS        int64   `json:"issued_at_unix_ts"`
+	ExpiresAtUnixTS       int64   `json:"expires_at_unix_ts"`
+	SigningKeyID          string  `json:"signing_key_id,omitempty"`
+	HMACTagHex            string  `json:"hmac_tag_hex"`
 }
 
 // RustAuthorizationResponse matches payguard_core::domain::AuthorizationResponse.
@@ -165,16 +170,160 @@ type MissionInspectPayload struct {
 
 // Response is the NDJSON envelope returned by `payguard worker`.
 type Response struct {
-	ContractVersion string                     `json:"contract_version"`
-	RequestID       string                     `json:"request_id"`
-	OK              bool                       `json:"ok"`
-	ErrorCode       *string                    `json:"error_code,omitempty"`
-	ErrorMessage    *string                    `json:"error_message,omitempty"`
-	Health          *HealthPayload             `json:"health,omitempty"`
-	AgentRegistered *AgentRegisteredPayload    `json:"agent_registered,omitempty"`
-	Authorization   *RustAuthorizationResponse `json:"authorization,omitempty"`
-	Dispatch        *DispatchPayload           `json:"dispatch,omitempty"`
-	Mission         *MissionInspectPayload     `json:"mission,omitempty"`
+	ContractVersion    string                     `json:"contract_version"`
+	RequestID          string                     `json:"request_id"`
+	OK                 bool                       `json:"ok"`
+	ErrorCode          *string                    `json:"error_code,omitempty"`
+	ErrorMessage       *string                    `json:"error_message,omitempty"`
+	Health             *HealthPayload             `json:"health,omitempty"`
+	AgentRegistered    *AgentRegisteredPayload    `json:"agent_registered,omitempty"`
+	Authorization      *RustAuthorizationResponse `json:"authorization,omitempty"`
+	Dispatch           *DispatchPayload           `json:"dispatch,omitempty"`
+	Mission            *MissionInspectPayload     `json:"mission,omitempty"`
+	Authoritative      *AuthoritativeEvalOutput   `json:"authoritative,omitempty"`
+	PermitVerification *PermitVerificationPayload `json:"permit_verification,omitempty"`
+}
+
+// AuthoritativeMissionPayload matches Rust's AuthoritativeMissionSnapshot.
+type AuthoritativeMissionPayload struct {
+	Mission            RustMission `json:"mission"`
+	CanonicalDigestHex string      `json:"canonical_digest_hex"`
+	Approved           bool        `json:"approved"`
+	SpentPaise         uint64      `json:"spent_paise"`
+	HeldPaise          uint64      `json:"held_paise"`
+	QtyBought          uint32      `json:"qty_bought"`
+	QtyHeld            uint32      `json:"qty_held"`
+}
+
+// RustVelocityPolicy matches payguard_core::domain::VelocityPolicy.
+type RustVelocityPolicy struct {
+	WindowSecs           int64  `json:"window_secs"`
+	AskUserAfterRequests uint64 `json:"ask_user_after_requests"`
+	BlockAfterRequests   uint64 `json:"block_after_requests"`
+}
+
+// RustMission matches payguard_core::domain::Mission.
+type RustMission struct {
+	MissionID                string             `json:"mission_id"`
+	AgentID                  string             `json:"agent_id"`
+	Purpose                  string             `json:"purpose"`
+	Currency                 string             `json:"currency"`
+	MaxItemPricePaise        uint64             `json:"max_item_price_paise"`
+	MaxTotalExpenditurePaise uint64             `json:"max_total_expenditure_paise"`
+	MaxQuantityPerTx         uint32             `json:"max_quantity_per_tx"`
+	MaxCumulativeQuantity    uint32             `json:"max_cumulative_quantity"`
+	Status                   string             `json:"status"`
+	Version                  uint64             `json:"version"`
+	VerifiedMerchantsOnly    bool               `json:"verified_merchants_only"`
+	FirstTimeMerchantReqAppr bool               `json:"first_time_merchant_requires_approval"`
+	MaxPriceDriftBps         uint32             `json:"max_price_drift_bps"`
+	FeePolicy                string             `json:"fee_policy"`
+	VelocityPolicy           RustVelocityPolicy `json:"velocity_policy"`
+	ValidFromUnixTS          int64              `json:"valid_from_unix_ts"`
+	ValidUntilUnixTS         int64              `json:"valid_until_unix_ts"`
+	PermitTTLSecs            int64              `json:"permit_ttl_secs"`
+	RequireAP2Evidence       bool               `json:"require_ap2_evidence"`
+	RequireSellerQuote       bool               `json:"require_seller_quote"`
+}
+
+// RustMerchantRecord matches payguard_core::merchant::MerchantRecord.
+type RustMerchantRecord struct {
+	MerchantID         string          `json:"merchant_id"`
+	DisplayName        string          `json:"display_name"`
+	CanonicalDomain    string          `json:"canonical_domain"`
+	AllowedSubdomains  []string        `json:"allowed_subdomains"`
+	RegisteredPayeeID  string          `json:"registered_payee_id"`
+	VerificationStatus string          `json:"verification_status"`
+	PublicJWK          json.RawMessage `json:"public_jwk"`
+}
+
+// RustMerchantKeyRecord matches payguard_core::quote::MerchantKeyRecord.
+type RustMerchantKeyRecord struct {
+	KeyID           string `json:"key_id"`
+	KeyVersion      uint32 `json:"key_version"`
+	PublicKeyBytes  []int  `json:"public_key_bytes"`
+	Status          string `json:"status"`
+	ExpiresAtUnixTS *int64 `json:"expires_at_unix_ts,omitempty"`
+}
+
+// AuthoritativeMerchantPayload matches Rust's AuthoritativeMerchantSnapshot.
+type AuthoritativeMerchantPayload struct {
+	Merchant       RustMerchantRecord      `json:"merchant"`
+	Keys           []RustMerchantKeyRecord `json:"keys"`
+	PreviouslyPaid bool                    `json:"previously_paid"`
+	StatusActive   bool                    `json:"status_active"`
+}
+
+// AuthoritativeApprovalPayload matches Rust's AuthoritativeApprovalSnapshot.
+type AuthoritativeApprovalPayload struct {
+	ApprovalID       string `json:"approval_id"`
+	MissionID        string `json:"mission_id"`
+	MissionVersion   uint64 `json:"mission_version"`
+	MissionDigestHex string `json:"mission_digest_hex"`
+	TxID             string `json:"tx_id"`
+	CheckoutHash     string `json:"checkout_hash"`
+	MerchantID       string `json:"merchant_id"`
+	PayeeID          string `json:"payee_id"`
+	AmountPaise      uint64 `json:"amount_paise"`
+	Currency         string `json:"currency"`
+	SigningKeyID     string `json:"signing_key_id"`
+	HMACTagHex       string `json:"hmac_tag_hex"`
+	IssuedAtUnixTS   int64  `json:"issued_at_unix_ts"`
+	ExpiresAtUnixTS  int64  `json:"expires_at_unix_ts"`
+	Consumed         bool   `json:"consumed"`
+	Voided           bool   `json:"voided"`
+}
+
+// AuthoritativeEvalInput matches Rust's AuthoritativeEvalInput.
+type AuthoritativeEvalInput struct {
+	AuthenticatedAgentID    string                        `json:"authenticated_agent_id"`
+	AgentAP2PublicJWK       json.RawMessage               `json:"agent_ap2_public_jwk,omitempty"`
+	Mission                 *AuthoritativeMissionPayload  `json:"mission"`
+	Merchant                *AuthoritativeMerchantPayload `json:"merchant"`
+	Approval                *AuthoritativeApprovalPayload `json:"approval"`
+	RecentAttemptTimestamps []int64                       `json:"recent_attempt_timestamps"`
+	AP2LeafAlreadyConsumed  bool                          `json:"ap2_leaf_already_consumed"`
+	Request                 RustAuthorizationRequest      `json:"request"`
+}
+
+// AuthoritativeEvalOutput matches Rust's AuthoritativeEvalOutput.
+type AuthoritativeEvalOutput struct {
+	Response                 RustAuthorizationResponse `json:"response"`
+	RequestFingerprintHex    string                    `json:"request_fingerprint_hex"`
+	TxQuantity               uint32                    `json:"tx_quantity"`
+	AP2ClosedLeafHash        *string                   `json:"ap2_closed_leaf_hash,omitempty"`
+	SellerQuoteID            *string                   `json:"seller_quote_id,omitempty"`
+	SellerQuoteDigestHex     *string                   `json:"seller_quote_digest_hex,omitempty"`
+	ApprovalConsumed         bool                      `json:"approval_consumed"`
+	PermitCanonicalDigestHex *string                   `json:"permit_canonical_digest_hex,omitempty"`
+	PermitHMACTagHex         *string                   `json:"permit_hmac_tag_hex,omitempty"`
+	PermitSigningKeyID       *string                   `json:"permit_signing_key_id,omitempty"`
+}
+
+// PermitVerificationPayload matches Rust's PermitVerificationPayload.
+type PermitVerificationPayload struct {
+	Valid      bool    `json:"valid"`
+	ReasonCode *string `json:"reason_code,omitempty"`
+}
+
+type evaluateAuthoritativeReq struct {
+	ContractVersion string                 `json:"contract_version"`
+	RequestID       string                 `json:"request_id"`
+	Op              string                 `json:"op"`
+	Input           AuthoritativeEvalInput `json:"input"`
+}
+
+type verifyPermitReq struct {
+	ContractVersion       string     `json:"contract_version"`
+	RequestID             string     `json:"request_id"`
+	Op                    string     `json:"op"`
+	Permit                RustPermit `json:"permit"`
+	MissionStatus         string     `json:"mission_status"`
+	MissionCurrentVersion uint64     `json:"mission_current_version"`
+	MissionDigestHex      string     `json:"mission_digest_hex"`
+	MissionApproved       bool       `json:"mission_approved"`
+	MissionValidFrom      int64      `json:"mission_valid_from"`
+	MissionValidUntil     int64      `json:"mission_valid_until"`
 }
 
 type healthReq struct {
@@ -582,6 +731,68 @@ func (c *Client) InspectMission(missionID string) (*MissionInspectPayload, error
 		return nil, errors.New(msg)
 	}
 	return resp.Mission, nil
+}
+
+// EvaluateAuthoritative invokes stateless Rust evaluation against an authoritative PostgreSQL snapshot.
+func (c *Client) EvaluateAuthoritative(input AuthoritativeEvalInput) (*AuthoritativeEvalOutput, error) {
+	if input.Request.LineItems == nil {
+		input.Request.LineItems = []LineItem{}
+	}
+	if input.Request.PriceBreakdown.Fees == nil {
+		input.Request.PriceBreakdown.Fees = []FeeEntry{}
+	}
+	if len(input.Request.AP2Bundle) == 0 {
+		input.Request.AP2Bundle = json.RawMessage("null")
+	}
+	if input.RecentAttemptTimestamps == nil {
+		input.RecentAttemptTimestamps = []int64{}
+	}
+	id := c.nextRequestID("authz")
+	resp, err := c.call(id, evaluateAuthoritativeReq{
+		ContractVersion: ContractVersion,
+		RequestID:       id,
+		Op:              "evaluate_authoritative",
+		Input:           input,
+	})
+	if err != nil {
+		return nil, err
+	}
+	if !resp.OK || resp.Authoritative == nil {
+		msg := "authoritative evaluation failed"
+		if resp.ErrorMessage != nil {
+			msg = *resp.ErrorMessage
+		}
+		return nil, errors.New(msg)
+	}
+	return resp.Authoritative, nil
+}
+
+// VerifyPermit asks Rust to verify permit HMAC, expiry, and exact Mission version/digest bindings.
+func (c *Client) VerifyPermit(permit RustPermit, missionStatus string, missionVersion uint64, missionDigestHex string, missionApproved bool, validFrom, validUntil int64) (*PermitVerificationPayload, error) {
+	id := c.nextRequestID("vpmt")
+	resp, err := c.call(id, verifyPermitReq{
+		ContractVersion:       ContractVersion,
+		RequestID:             id,
+		Op:                    "verify_permit",
+		Permit:                permit,
+		MissionStatus:         missionStatus,
+		MissionCurrentVersion: missionVersion,
+		MissionDigestHex:      missionDigestHex,
+		MissionApproved:       missionApproved,
+		MissionValidFrom:      validFrom,
+		MissionValidUntil:     validUntil,
+	})
+	if err != nil {
+		return nil, err
+	}
+	if !resp.OK || resp.PermitVerification == nil {
+		msg := "permit verification failed"
+		if resp.ErrorMessage != nil {
+			msg = *resp.ErrorMessage
+		}
+		return nil, errors.New(msg)
+	}
+	return resp.PermitVerification, nil
 }
 
 // Close gracefully shuts down the worker by closing stdin, waiting up to shutdownTimeout,

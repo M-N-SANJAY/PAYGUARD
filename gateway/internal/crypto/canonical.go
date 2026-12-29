@@ -18,11 +18,16 @@ import (
 )
 
 const (
-	CanonicalPermitV1       = "payguard.canonical.permit.v1"
-	CanonicalApprovalV1     = "payguard.canonical.approval.v1"
-	CanonicalMissionV1      = "payguard.canonical.mission.v1"
-	CanonicalRequestV1      = "payguard.canonical.request.v1"
-	CanonicalAgentHTTPSigV1 = "payguard.agent-sig.v1"
+	CanonicalPermitV1           = "payguard.canonical.permit.v1"
+	CanonicalPermitV2           = "payguard.canonical.permit.v2"
+	CanonicalApprovalV1         = "payguard.canonical.approval.v1"
+	CanonicalApprovalV2         = "payguard.canonical.approval.v2"
+	CanonicalMissionV1          = "payguard.canonical.mission.v1"
+	CanonicalMissionV2          = "payguard.canonical.mission.v2"
+	CanonicalRequestV1          = "payguard.canonical.request.v1"
+	CanonicalAgentHTTPSigV1     = "payguard.agent-sig.v1"
+	CanonicalSellerQuoteV1      = "payguard.canonical.seller-quote.v1"
+	CanonicalAuditEventV1Schema = "payguard.canonical.audit-event.v1"
 )
 
 var (
@@ -239,4 +244,116 @@ func VerifyCanonicalHMACSHA256(key []byte, v any, expected [32]byte) bool {
 		return false
 	}
 	return subtle.ConstantTimeCompare(actual[:], expected[:]) == 1
+}
+
+// CanonicalMissionPayloadV2 matches Rust's CanonicalMissionPayloadV2 byte-for-byte.
+type CanonicalMissionPayloadV2 struct {
+	SchemaVersion                 string `json:"schema_version"`
+	MissionID                     string `json:"mission_id"`
+	OwnerUserID                   string `json:"owner_user_id"`
+	AgentID                       string `json:"agent_id"`
+	Purpose                       string `json:"purpose"`
+	Currency                      string `json:"currency"`
+	MaxItemPricePaise             uint64 `json:"max_item_price_paise"`
+	MaxTotalExpenditurePaise      uint64 `json:"max_total_expenditure_paise"`
+	MaxQuantityPerTx              uint32 `json:"max_quantity_per_tx"`
+	MaxCumulativeQuantity         uint32 `json:"max_cumulative_quantity"`
+	Version                       uint64 `json:"version"`
+	VerifiedMerchantsOnly         bool   `json:"verified_merchants_only"`
+	FirstTimeMerchantRequiresAppr bool   `json:"first_time_merchant_requires_approval"`
+	MaxPriceDriftBps              uint32 `json:"max_price_drift_bps"`
+	FeePolicy                     string `json:"fee_policy"`
+	VelocityWindowSecs            int64  `json:"velocity_window_secs"`
+	VelocityAskAfterRequests      uint64 `json:"velocity_ask_after_requests"`
+	VelocityBlockAfterRequests    uint64 `json:"velocity_block_after_requests"`
+	ValidFromUnixTS               int64  `json:"valid_from_unix_ts"`
+	ValidUntilUnixTS              int64  `json:"valid_until_unix_ts"`
+	PermitTTLSecs                 int64  `json:"permit_ttl_secs"`
+	RequireAP2Evidence            bool   `json:"require_ap2_evidence"`
+	RequireSellerQuote            bool   `json:"require_seller_quote"`
+}
+
+// CanonicalApprovalPayloadV2 matches Rust's CanonicalApprovalPayloadV2 byte-for-byte.
+type CanonicalApprovalPayloadV2 struct {
+	SchemaVersion    string `json:"schema_version"`
+	ApprovalTokenID  string `json:"approval_token_id"`
+	SigningKeyID     string `json:"signing_key_id"`
+	MissionID        string `json:"mission_id"`
+	MissionVersion   uint64 `json:"mission_version"`
+	MissionDigestHex string `json:"mission_digest_hex"`
+	TxID             string `json:"tx_id"`
+	CheckoutHash     string `json:"checkout_hash"`
+	MerchantID       string `json:"merchant_id"`
+	PayeeID          string `json:"payee_id"`
+	AmountPaise      uint64 `json:"amount_paise"`
+	Currency         string `json:"currency"`
+	IssuedAtUnixTS   int64  `json:"issued_at_unix_ts"`
+	ExpiresAtUnixTS  int64  `json:"expires_at_unix_ts"`
+}
+
+// CanonicalAuditEventV1 is the deterministic envelope hashed in the append-only audit chain.
+// H_n = SHA256(H_(n-1) || Canonical(CanonicalAuditEventV1))
+type CanonicalAuditEventV1 struct {
+	SchemaVersion  string   `json:"schema_version"`
+	SeqNo          int64    `json:"seq_no"`
+	EventID        string   `json:"event_id"`
+	EventType      string   `json:"event_type"`
+	ActorType      string   `json:"actor_type"`
+	ActorID        *string  `json:"actor_id"`
+	MissionID      *string  `json:"mission_id"`
+	AttemptID      *string  `json:"attempt_id"`
+	ServerUnixNano int64    `json:"server_unix_nano"`
+	ReasonCodes    []string `json:"reason_codes"`
+	Payload        any      `json:"payload"`
+}
+
+// ComputeAuditHash computes H_n = SHA256(H_(n-1) || canonicalEventBytes).
+func ComputeAuditHash(prevHash [32]byte, canonicalEventBytes []byte) [32]byte {
+	h := sha256.New()
+	h.Write(prevHash[:])
+	h.Write(canonicalEventBytes)
+	var out [32]byte
+	copy(out[:], h.Sum(nil))
+	return out
+}
+
+// CanonicalSellerQuoteLineItem matches Rust's LineItem JSON schema.
+type CanonicalSellerQuoteLineItem struct {
+	ItemID         string `json:"item_id"`
+	Title          string `json:"title"`
+	Quantity       uint32 `json:"quantity"`
+	UnitPricePaise uint64 `json:"unit_price_paise"`
+}
+
+// CanonicalSellerQuoteFee matches Rust's FeeEntry JSON schema.
+type CanonicalSellerQuoteFee struct {
+	Label            string `json:"label"`
+	AmountPaise      uint64 `json:"amount_paise"`
+	DisclosedUpfront bool   `json:"disclosed_upfront"`
+}
+
+// CanonicalSellerQuoteBreakdown matches Rust's PriceBreakdown JSON schema.
+type CanonicalSellerQuoteBreakdown struct {
+	ItemsSubtotalPaise uint64                    `json:"items_subtotal_paise"`
+	TaxPaise           uint64                    `json:"tax_paise"`
+	ShippingPaise      uint64                    `json:"shipping_paise"`
+	Fees               []CanonicalSellerQuoteFee `json:"fees"`
+	DiscountPaise      uint64                    `json:"discount_paise"`
+	FinalPayablePaise  uint64                    `json:"final_payable_paise"`
+}
+
+// CanonicalSellerQuotePayloadV1 matches Rust's CanonicalSellerQuotePayloadV1 byte-for-byte.
+type CanonicalSellerQuotePayloadV1 struct {
+	SchemaVersion   string                         `json:"schema_version"`
+	SigningKeyID    string                         `json:"signing_key_id"`
+	QuoteID         string                         `json:"quote_id"`
+	MerchantID      string                         `json:"merchant_id"`
+	CheckoutDomain  string                         `json:"checkout_domain"`
+	PayeeID         string                         `json:"payee_id"`
+	Currency        string                         `json:"currency"`
+	LineItems       []CanonicalSellerQuoteLineItem `json:"line_items"`
+	PriceBreakdown  CanonicalSellerQuoteBreakdown  `json:"price_breakdown"`
+	TotalPaise      uint64                         `json:"total_paise"`
+	IssuedAtUnixTS  int64                          `json:"issued_at_unix_ts"`
+	ExpiresAtUnixTS int64                          `json:"expires_at_unix_ts"`
 }
