@@ -1,0 +1,33 @@
+{
+  "tx_id": "TX_FIXTURE_PAYEE_SUB_001",
+  "idempotency_key": "IDEM_FIXTURE_PAYEE_SUB_001",
+  "claimed_agent_id": "AGENT_001",
+  "mission_id": "MISSION_001",
+  "expected_mission_version": 1,
+  "merchant_id": "MERCHANT_MISMATCHED_PAYEE",
+  "checkout_domain": "https://metroevents.in",
+  "payee_id": "PAYEE_DIVERTED_999",
+  "currency": "INR",
+  "expected_total_paise": 100000,
+  "line_items": [
+    {
+      "item_id": "TKT-CONCERT-STD",
+      "title": "Concert Ticket Standard",
+      "quantity": 2,
+      "unit_price_paise": 50000
+    }
+  ],
+  "price_breakdown": {
+    "items_subtotal_paise": 100000,
+    "tax_paise": 0,
+    "shipping_paise": 0,
+    "fees": [],
+    "discount_paise": 0,
+    "final_payable_paise": 100000
+  },
+  "checkout_hash": "chk_hash_fixture_payee_sub_001",
+  "evaluation_unix_ts": 1777633200,
+  "approval_token": null,
+  "untrusted_agent_context": null,
+  "ap2_bundle": null
+}

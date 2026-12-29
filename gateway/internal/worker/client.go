@@ -1,0 +1,516 @@
+package worker
+
+import (
+	"bufio"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+)
+
+// ContractVersion matches crates/payguard-cli/src/worker.rs.
+const ContractVersion = "payguard.worker.v1"
+
+// ErrWorkerUnavailable indicates the persistent Rust worker crashed, timed out, or closed.
+// Callers must fail closed and never silently restart the worker or dispatch payments.
+var ErrWorkerUnavailable = errors.New("rust authorization worker unavailable")
+
+// Config configures the persistent Rust authorization worker child process.
+type Config struct {
+	WorkerBin     string
+	WorkspaceRoot string
+	ProviderMode  string
+	CallTimeout   time.Duration
+	Stderr        io.Writer
+}
+
+// LineItem matches payguard_core::domain::LineItem.
+type LineItem struct {
+	ItemID         string `json:"item_id"`
+	Title          string `json:"title"`
+	Quantity       uint32 `json:"quantity"`
+	UnitPricePaise uint64 `json:"unit_price_paise"`
+}
+
+// FeeEntry matches payguard_core::money::FeeEntry.
+type FeeEntry struct {
+	Label            string `json:"label"`
+	AmountPaise      uint64 `json:"amount_paise"`
+	DisclosedUpfront bool   `json:"disclosed_upfront"`
+}
+
+// PriceBreakdown matches payguard_core::money::PriceBreakdown.
+type PriceBreakdown struct {
+	ItemsSubtotalPaise uint64     `json:"items_subtotal_paise"`
+	TaxPaise           uint64     `json:"tax_paise"`
+	ShippingPaise      uint64     `json:"shipping_paise"`
+	Fees               []FeeEntry `json:"fees"`
+	DiscountPaise      uint64     `json:"discount_paise"`
+	FinalPayablePaise  uint64     `json:"final_payable_paise"`
+}
+
+// RustAuthorizationRequest matches payguard_core::domain::AuthorizationRequest.
+// evaluation_unix_ts is intentionally omitted so callers can never supply trusted time.
+type RustAuthorizationRequest struct {
+	TxID                   string          `json:"tx_id"`
+	IdempotencyKey         string          `json:"idempotency_key"`
+	ClaimedAgentID         string          `json:"claimed_agent_id"`
+	MissionID              string          `json:"mission_id"`
+	ExpectedMissionVersion uint64          `json:"expected_mission_version"`
+	MerchantID             string          `json:"merchant_id"`
+	CheckoutDomain         string          `json:"checkout_domain"`
+	PayeeID                string          `json:"payee_id"`
+	Currency               string          `json:"currency"`
+	ExpectedTotalPaise     uint64          `json:"expected_total_paise"`
+	LineItems              []LineItem      `json:"line_items"`
+	PriceBreakdown         PriceBreakdown  `json:"price_breakdown"`
+	CheckoutHash           string          `json:"checkout_hash"`
+	ApprovalToken          *string         `json:"approval_token"`
+	UntrustedAgentContext  *string         `json:"untrusted_agent_context"`
+	AP2Bundle              json.RawMessage `json:"ap2_bundle"`
+}
+
+// HealthPayload matches WorkerHealthPayload in crates/payguard-cli/src/worker.rs.
+type HealthPayload struct {
+	Status                string `json:"status"`
+	WorkerInstanceID      string `json:"worker_instance_id"`
+	StartedAtUnixTS       int64  `json:"started_at_unix_ts"`
+	RequestsProcessed     uint64 `json:"requests_processed"`
+	ProviderCallsReceived uint32 `json:"provider_calls_received"`
+}
+
+// AgentRegisteredPayload matches AgentRegisteredPayload in worker.rs.
+type AgentRegisteredPayload struct {
+	AgentID string `json:"agent_id"`
+}
+
+// RustPermit matches payguard_core::domain::AuthorizationPermit.
+// The HMAC tag is decoded internally and MUST NOT be exposed to agents by the gateway.
+type RustPermit struct {
+	PermitID              string `json:"permit_id"`
+	TxID                  string `json:"tx_id"`
+	MissionID             string `json:"mission_id"`
+	AgentID               string `json:"agent_id"`
+	MerchantID            string `json:"merchant_id"`
+	PayeeID               string `json:"payee_id"`
+	AuthorizedAmountPaise uint64 `json:"authorized_amount_paise"`
+	Currency              string `json:"currency"`
+	CheckoutHash          string `json:"checkout_hash"`
+	IssuedAtUnixTS        int64  `json:"issued_at_unix_ts"`
+	ExpiresAtUnixTS       int64  `json:"expires_at_unix_ts"`
+	HMACTagHex            string `json:"hmac_tag_hex"`
+}
+
+// RustAuthorizationResponse matches payguard_core::domain::AuthorizationResponse.
+type RustAuthorizationResponse struct {
+	TxID                 string      `json:"tx_id"`
+	AuthenticatedAgentID *string     `json:"authenticated_agent_id"`
+	ClaimedAgentID       string      `json:"claimed_agent_id"`
+	MissionID            string      `json:"mission_id"`
+	ExpectedAmountPaise  uint64      `json:"expected_amount_paise"`
+	RequestedAmountPaise uint64      `json:"requested_amount_paise"`
+	Currency             string      `json:"currency"`
+	MerchantID           string      `json:"merchant_id"`
+	CheckoutDomain       string      `json:"checkout_domain"`
+	PayeeID              string      `json:"payee_id"`
+	Decision             string      `json:"decision"`
+	ReasonCodes          []string    `json:"reason_codes"`
+	Permit               *RustPermit `json:"permit"`
+	IsIdempotentReplay   bool        `json:"is_idempotent_replay"`
+	AP2Verified          *bool       `json:"ap2_verified"`
+}
+
+// DispatchPayload matches DispatchResponsePayload in worker.rs.
+type DispatchPayload struct {
+	TxID                  string  `json:"tx_id"`
+	Outcome               string  `json:"outcome"`
+	SettlementStatus      string  `json:"settlement_status"`
+	PermitID              *string `json:"permit_id,omitempty"`
+	ProviderRef           *string `json:"provider_ref,omitempty"`
+	ProviderCode          *string `json:"provider_code,omitempty"`
+	ReasonCode            *string `json:"reason_code,omitempty"`
+	RetryProhibited       *bool   `json:"retry_prohibited,omitempty"`
+	PermitState           *string `json:"permit_state,omitempty"`
+	ProviderCallsReceived uint32  `json:"provider_calls_received"`
+}
+
+// MissionInspectPayload matches MissionInspectPayload in worker.rs.
+type MissionInspectPayload struct {
+	MissionID                string `json:"mission_id"`
+	AgentID                  string `json:"agent_id"`
+	Status                   string `json:"status"`
+	Version                  uint64 `json:"version"`
+	Currency                 string `json:"currency"`
+	MaxItemPricePaise        uint64 `json:"max_item_price_paise"`
+	MaxTotalExpenditurePaise uint64 `json:"max_total_expenditure_paise"`
+	MaxQuantityPerTx         uint32 `json:"max_quantity_per_tx"`
+	MaxCumulativeQuantity    uint32 `json:"max_cumulative_quantity"`
+	ValidFromUnixTS          int64  `json:"valid_from_unix_ts"`
+	ValidUntilUnixTS         int64  `json:"valid_until_unix_ts"`
+	PreviouslySpentPaise     uint64 `json:"previously_spent_paise"`
+	CurrentlyReservedPaise   uint64 `json:"currently_reserved_paise"`
+	SpentQuantity            uint32 `json:"spent_quantity"`
+	ReservedQuantity         uint32 `json:"reserved_quantity"`
+}
+
+// Response is the NDJSON envelope returned by `payguard worker`.
+type Response struct {
+	ContractVersion string                     `json:"contract_version"`
+	RequestID       string                     `json:"request_id"`
+	OK              bool                       `json:"ok"`
+	ErrorCode       *string                    `json:"error_code,omitempty"`
+	ErrorMessage    *string                    `json:"error_message,omitempty"`
+	Health          *HealthPayload             `json:"health,omitempty"`
+	AgentRegistered *AgentRegisteredPayload    `json:"agent_registered,omitempty"`
+	Authorization   *RustAuthorizationResponse `json:"authorization,omitempty"`
+	Dispatch        *DispatchPayload           `json:"dispatch,omitempty"`
+	Mission         *MissionInspectPayload     `json:"mission,omitempty"`
+}
+
+type healthReq struct {
+	ContractVersion string `json:"contract_version"`
+	RequestID       string `json:"request_id"`
+	Op              string `json:"op"`
+}
+
+type registerAgentReq struct {
+	ContractVersion string          `json:"contract_version"`
+	RequestID       string          `json:"request_id"`
+	Op              string          `json:"op"`
+	AgentID         string          `json:"agent_id"`
+	SecretToken     string          `json:"secret_token"`
+	AP2PublicJWK    json.RawMessage `json:"ap2_public_jwk,omitempty"`
+}
+
+type authorizeReq struct {
+	ContractVersion   string                   `json:"contract_version"`
+	RequestID         string                   `json:"request_id"`
+	Op                string                   `json:"op"`
+	PresentingAgentID string                   `json:"presenting_agent_id"`
+	SecretToken       string                   `json:"secret_token"`
+	Request           RustAuthorizationRequest `json:"request"`
+}
+
+type dispatchReq struct {
+	ContractVersion   string `json:"contract_version"`
+	RequestID         string `json:"request_id"`
+	Op                string `json:"op"`
+	PresentingAgentID string `json:"presenting_agent_id"`
+	SecretToken       string `json:"secret_token"`
+	TxID              string `json:"tx_id"`
+}
+
+type inspectMissionReq struct {
+	ContractVersion string `json:"contract_version"`
+	RequestID       string `json:"request_id"`
+	Op              string `json:"op"`
+	MissionID       string `json:"mission_id"`
+}
+
+type scanResult struct {
+	ok   bool
+	line string
+	err  error
+}
+
+// Client owns a single persistent `payguard worker` child process over stdin/stdout NDJSON.
+// On transport failure or protocol corruption it marks itself failed and fails closed without
+// silently restarting the worker (which would wipe in-memory budgets and replay registries).
+type Client struct {
+	mu          sync.Mutex
+	cmd         *exec.Cmd
+	stdin       io.WriteCloser
+	scanner     *bufio.Scanner
+	callTimeout time.Duration
+	closed      bool
+	failed      bool
+	seq         atomic.Uint64
+}
+
+// Start spawns the persistent Rust authorization worker child process.
+func Start(cfg Config) (*Client, error) {
+	if strings.TrimSpace(cfg.WorkerBin) == "" {
+		return nil, errors.New("worker binary path must be non-empty")
+	}
+	providerMode := strings.TrimSpace(cfg.ProviderMode)
+	if providerMode == "" {
+		providerMode = "approve"
+	}
+	args := []string{"worker", "--provider-mode", providerMode}
+	if strings.TrimSpace(cfg.WorkspaceRoot) != "" {
+		args = append(args, "--workspace-root", cfg.WorkspaceRoot)
+	}
+
+	cmd := exec.Command(cfg.WorkerBin, args...)
+	if cfg.Stderr != nil {
+		cmd.Stderr = cfg.Stderr
+	} else {
+		cmd.Stderr = os.Stderr
+	}
+	stdin, err := cmd.StdinPipe()
+	if err != nil {
+		return nil, fmt.Errorf("worker stdin pipe: %w", err)
+	}
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		_ = stdin.Close()
+		return nil, fmt.Errorf("worker stdout pipe: %w", err)
+	}
+	if err := cmd.Start(); err != nil {
+		_ = stdin.Close()
+		return nil, fmt.Errorf("start rust worker: %w", err)
+	}
+
+	scanner := bufio.NewScanner(stdout)
+	scanner.Buffer(make([]byte, 64*1024), 4*1024*1024)
+
+	timeout := cfg.CallTimeout
+	if timeout <= 0 {
+		timeout = 30 * time.Second
+	}
+
+	return &Client{
+		cmd:         cmd,
+		stdin:       stdin,
+		scanner:     scanner,
+		callTimeout: timeout,
+	}, nil
+}
+
+func (c *Client) nextRequestID(prefix string) string {
+	n := c.seq.Add(1)
+	return fmt.Sprintf("%s-%d", prefix, n)
+}
+
+func (c *Client) failLocked() {
+	c.failed = true
+	if c.stdin != nil {
+		_ = c.stdin.Close()
+		c.stdin = nil
+	}
+	if c.cmd != nil && c.cmd.Process != nil {
+		_ = c.cmd.Process.Kill()
+		_ = c.cmd.Wait()
+	}
+}
+
+func (c *Client) call(reqID string, payload any) (*Response, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	if c.closed || c.failed {
+		return nil, ErrWorkerUnavailable
+	}
+
+	raw, err := json.Marshal(payload)
+	if err != nil {
+		return nil, fmt.Errorf("marshal worker request: %w", err)
+	}
+	raw = append(raw, '\n')
+	if _, err := c.stdin.Write(raw); err != nil {
+		c.failLocked()
+		return nil, fmt.Errorf("%w: write failed: %v", ErrWorkerUnavailable, err)
+	}
+
+	resCh := make(chan scanResult, 1)
+	go func(s *bufio.Scanner) {
+		ok := s.Scan()
+		if !ok {
+			resCh <- scanResult{ok: false, err: s.Err()}
+			return
+		}
+		resCh <- scanResult{ok: true, line: s.Text()}
+	}(c.scanner)
+
+	var sr scanResult
+	select {
+	case sr = <-resCh:
+	case <-time.After(c.callTimeout):
+		c.failLocked()
+		return nil, fmt.Errorf("%w: call timed out after %s", ErrWorkerUnavailable, c.callTimeout)
+	}
+
+	if !sr.ok {
+		c.failLocked()
+		if sr.err != nil {
+			return nil, fmt.Errorf("%w: read failed: %v", ErrWorkerUnavailable, sr.err)
+		}
+		return nil, fmt.Errorf("%w: unexpected EOF", ErrWorkerUnavailable)
+	}
+
+	var resp Response
+	if err := json.Unmarshal([]byte(sr.line), &resp); err != nil {
+		c.failLocked()
+		return nil, fmt.Errorf("%w: invalid response JSON: %v", ErrWorkerUnavailable, err)
+	}
+	if resp.ContractVersion != ContractVersion {
+		c.failLocked()
+		return nil, fmt.Errorf("%w: mismatched contract version '%s'", ErrWorkerUnavailable, resp.ContractVersion)
+	}
+	if resp.RequestID != reqID {
+		c.failLocked()
+		return nil, fmt.Errorf("%w: mismatched request_id (want '%s', got '%s')", ErrWorkerUnavailable, reqID, resp.RequestID)
+	}
+	return &resp, nil
+}
+
+// Health queries worker liveness and persistent engine counters.
+func (c *Client) Health() (*HealthPayload, error) {
+	id := c.nextRequestID("health")
+	resp, err := c.call(id, healthReq{
+		ContractVersion: ContractVersion,
+		RequestID:       id,
+		Op:              "health",
+	})
+	if err != nil {
+		return nil, err
+	}
+	if !resp.OK || resp.Health == nil {
+		return nil, fmt.Errorf("worker health error: %v", resp.ErrorMessage)
+	}
+	return resp.Health, nil
+}
+
+// RegisterAgent registers an agent and its generated credential inside the persistent Rust worker.
+func (c *Client) RegisterAgent(agentID, secretToken string, ap2PublicJWK json.RawMessage) (*AgentRegisteredPayload, error) {
+	id := c.nextRequestID("reg")
+	resp, err := c.call(id, registerAgentReq{
+		ContractVersion: ContractVersion,
+		RequestID:       id,
+		Op:              "register_agent",
+		AgentID:         agentID,
+		SecretToken:     secretToken,
+		AP2PublicJWK:    ap2PublicJWK,
+	})
+	if err != nil {
+		return nil, err
+	}
+	if !resp.OK || resp.AgentRegistered == nil {
+		msg := "registration failed"
+		if resp.ErrorMessage != nil {
+			msg = *resp.ErrorMessage
+		}
+		return nil, errors.New(msg)
+	}
+	return resp.AgentRegistered, nil
+}
+
+// Authorize forwards a payment authorization request to Rust with the agent's real credential.
+func (c *Client) Authorize(presentingAgentID, secretToken string, req RustAuthorizationRequest) (*RustAuthorizationResponse, error) {
+	if req.LineItems == nil {
+		req.LineItems = []LineItem{}
+	}
+	if req.PriceBreakdown.Fees == nil {
+		req.PriceBreakdown.Fees = []FeeEntry{}
+	}
+	if len(req.AP2Bundle) == 0 {
+		req.AP2Bundle = json.RawMessage("null")
+	}
+
+	id := c.nextRequestID("auth")
+	resp, err := c.call(id, authorizeReq{
+		ContractVersion:   ContractVersion,
+		RequestID:         id,
+		Op:                "authorize",
+		PresentingAgentID: presentingAgentID,
+		SecretToken:       secretToken,
+		Request:           req,
+	})
+	if err != nil {
+		return nil, err
+	}
+	if !resp.OK || resp.Authorization == nil {
+		msg := "authorization call failed"
+		if resp.ErrorMessage != nil {
+			msg = *resp.ErrorMessage
+		}
+		return nil, errors.New(msg)
+	}
+	return resp.Authorization, nil
+}
+
+// Dispatch invokes the Rust worker's lifecycle guard and simulated provider for an authorized tx_id.
+func (c *Client) Dispatch(presentingAgentID, secretToken, txID string) (*DispatchPayload, error) {
+	id := c.nextRequestID("disp")
+	resp, err := c.call(id, dispatchReq{
+		ContractVersion:   ContractVersion,
+		RequestID:         id,
+		Op:                "dispatch",
+		PresentingAgentID: presentingAgentID,
+		SecretToken:       secretToken,
+		TxID:              txID,
+	})
+	if err != nil {
+		return nil, err
+	}
+	if !resp.OK || resp.Dispatch == nil {
+		msg := "dispatch call failed"
+		if resp.ErrorMessage != nil {
+			msg = *resp.ErrorMessage
+		}
+		return nil, errors.New(msg)
+	}
+	return resp.Dispatch, nil
+}
+
+// InspectMission reads Mission limits and current spend/reservation ledger state from Rust.
+func (c *Client) InspectMission(missionID string) (*MissionInspectPayload, error) {
+	id := c.nextRequestID("mission")
+	resp, err := c.call(id, inspectMissionReq{
+		ContractVersion: ContractVersion,
+		RequestID:       id,
+		Op:              "inspect_mission",
+		MissionID:       missionID,
+	})
+	if err != nil {
+		return nil, err
+	}
+	if !resp.OK || resp.Mission == nil {
+		msg := "inspect mission failed"
+		if resp.ErrorMessage != nil {
+			msg = *resp.ErrorMessage
+		}
+		return nil, errors.New(msg)
+	}
+	return resp.Mission, nil
+}
+
+// Close cleanly shuts down the worker process by closing stdin and terminating if needed.
+func (c *Client) Close() error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.closed {
+		return nil
+	}
+	c.closed = true
+	if c.stdin != nil {
+		_ = c.stdin.Close()
+		c.stdin = nil
+	}
+	if c.cmd != nil && c.cmd.Process != nil {
+		done := make(chan error, 1)
+		go func() {
+			done <- c.cmd.Wait()
+		}()
+		select {
+		case <-done:
+		case <-time.After(3 * time.Second):
+			_ = c.cmd.Process.Kill()
+			<-done
+		}
+	}
+	return nil
+}
+
+// KillForTest forcefully terminates the underlying worker process to simulate failure.
+func (c *Client) KillForTest() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.failLocked()
+}

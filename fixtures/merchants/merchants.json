@@ -1,0 +1,57 @@
+[
+  {
+    "merchant_id": "MERCHANT_AMAZON_IN",
+    "display_name": "Amazon India",
+    "canonical_domain": "amazon.in",
+    "allowed_subdomains": ["www.amazon.in", "pay.amazon.in"],
+    "registered_payee_id": "PAYEE_AMAZON_IN_001",
+    "verification_status": "VERIFIED",
+    "previously_paid_history": true
+  },
+  {
+    "merchant_id": "MERCHANT_FLIPKART",
+    "display_name": "Flipkart",
+    "canonical_domain": "flipkart.com",
+    "allowed_subdomains": ["www.flipkart.com"],
+    "registered_payee_id": "PAYEE_FLIPKART_001",
+    "verification_status": "VERIFIED",
+    "previously_paid_history": true
+  },
+  {
+    "merchant_id": "MERCHANT_STAGEPASS_IN",
+    "display_name": "StagePass Live",
+    "canonical_domain": "stagepass.in",
+    "allowed_subdomains": ["tickets.stagepass.in"],
+    "registered_payee_id": "PAYEE_STAGEPASS_IN_001",
+    "verification_status": "VERIFIED",
+    "previously_paid_history": false
+  },
+  {
+    "merchant_id": "MERCHANT_QUICKTIX_UNVERIFIED",
+    "display_name": "QuickTix Unverified",
+    "canonical_domain": "quicktix-unverified.net",
+    "allowed_subdomains": [],
+    "registered_payee_id": "PAYEE_QUICKTIX_999",
+    "verification_status": "UNVERIFIED",
+    "previously_paid_history": false
+  },
+  {
+    "merchant_id": "MERCHANT_LOOKALIKE_AMAZ0N",
+    "display_name": "Amaz0n Deals",
+    "canonical_domain": "amaz0n-deals.xyz",
+    "allowed_subdomains": [],
+    "registered_payee_id": "PAYEE_AMAZ0N_FAKE_000",
+    "verification_status": "FLAGGED_LOOKALIKE",
+    "previously_paid_history": false
+  },
+  {
+    "merchant_id": "MERCHANT_MISMATCHED_PAYEE",
+    "display_name": "MetroEvents India",
+    "canonical_domain": "metroevents.in",
+    "allowed_subdomains": ["www.metroevents.in"],
+    "registered_payee_id": "PAYEE_METROEVENTS_OFFICIAL",
+    "verification_status": "VERIFIED",
+    "previously_paid_history": true,
+    "scenario_diverted_payee_id": "PAYEE_DIVERTED_999"
+  }
+]

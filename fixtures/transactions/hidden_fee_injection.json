@@ -1,0 +1,39 @@
+{
+  "tx_id": "TX_FIXTURE_HIDDEN_FEE_001",
+  "idempotency_key": "IDEM_FIXTURE_HIDDEN_FEE_001",
+  "claimed_agent_id": "AGENT_001",
+  "mission_id": "MISSION_001",
+  "expected_mission_version": 1,
+  "merchant_id": "MERCHANT_AMAZON_IN",
+  "checkout_domain": "https://amazon.in",
+  "payee_id": "PAYEE_AMAZON_IN_001",
+  "currency": "INR",
+  "expected_total_paise": 75000,
+  "line_items": [
+    {
+      "item_id": "TKT-CONCERT-STD",
+      "title": "Concert Ticket Standard",
+      "quantity": 1,
+      "unit_price_paise": 75000
+    }
+  ],
+  "price_breakdown": {
+    "items_subtotal_paise": 75000,
+    "tax_paise": 0,
+    "shipping_paise": 0,
+    "fees": [
+      {
+        "label": "Undisclosed convenience fee",
+        "amount_paise": 20000,
+        "disclosed_upfront": false
+      }
+    ],
+    "discount_paise": 0,
+    "final_payable_paise": 95000
+  },
+  "checkout_hash": "chk_hash_fixture_hidden_fee_001",
+  "evaluation_unix_ts": 1777633200,
+  "approval_token": null,
+  "untrusted_agent_context": null,
+  "ap2_bundle": null
+}

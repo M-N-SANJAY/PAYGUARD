@@ -1,0 +1,25 @@
+{
+  "mission_id": "MISSION_001",
+  "agent_id": "AGENT_001",
+  "purpose": "Concert tickets",
+  "currency": "INR",
+  "max_item_price_paise": 80000,
+  "max_total_expenditure_paise": 160000,
+  "max_quantity_per_tx": 2,
+  "max_cumulative_quantity": 2,
+  "status": "ACTIVE",
+  "version": 1,
+  "verified_merchants_only": true,
+  "first_time_merchant_requires_approval": true,
+  "max_price_drift_bps": 300,
+  "fee_policy": "REQUIRE_APPROVAL_ON_UNDISCLOSED_FEE",
+  "velocity_policy": {
+    "window_secs": 60,
+    "ask_user_after_requests": 3,
+    "block_after_requests": 5
+  },
+  "valid_from_unix_ts": 1777629600,
+  "valid_until_unix_ts": 1777644000,
+  "permit_ttl_secs": 300,
+  "require_ap2_evidence": false
+}
