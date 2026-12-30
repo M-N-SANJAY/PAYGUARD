@@ -393,7 +393,10 @@ func TestEnrollmentPostgresPersistenceAndAuthenticatedEvidenceExport(t *testing.
 	// 8. Admin token rejected on evidence export.
 	reqAdm, _ := http.NewRequest(http.MethodGet, env.ts.URL+"/v1/permits/"+permitID+"/evidence", nil)
 	reqAdm.Header.Set("Authorization", "Bearer "+testAdminToken)
-	respAdm, _ := http.DefaultClient.Do(reqAdm)
+	respAdm, err := http.DefaultClient.Do(reqAdm)
+	if err != nil {
+		t.Fatalf("admin evidence request failed: %v", err)
+	}
 	defer respAdm.Body.Close()
 	if respAdm.StatusCode != http.StatusForbidden {
 		t.Fatalf("admin token must not access consumer evidence, got %d", respAdm.StatusCode)
@@ -406,7 +409,10 @@ func TestEnrollmentPostgresPersistenceAndAuthenticatedEvidenceExport(t *testing.
 	}
 	reqRev, _ := http.NewRequest(http.MethodGet, env.ts.URL+"/v1/permits/"+permitID+"/evidence", nil)
 	reqRev.Header.Set("Authorization", "Bearer "+ownerTok)
-	respRev, _ := http.DefaultClient.Do(reqRev)
+	respRev, err := http.DefaultClient.Do(reqRev)
+	if err != nil {
+		t.Fatalf("revoked token evidence request failed: %v", err)
+	}
 	defer respRev.Body.Close()
 	if respRev.StatusCode != http.StatusUnauthorized {
 		t.Fatalf("logged-out token must return 401 on evidence export, got %d", respRev.StatusCode)

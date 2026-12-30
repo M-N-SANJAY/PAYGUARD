@@ -1142,6 +1142,24 @@ func (r *PostgresRepository) CreateTxApprovalTx(ctx context.Context, p CreateApp
 		return nil, err
 	}
 
+	// If a paused payment_attempt already exists for this (mission_id, tx_id), record the user decision event in VPEB.
+	var existingAttemptID string
+	if qErr := tx.QueryRow(ctx, `
+		SELECT attempt_id::text FROM payment_attempts WHERE mission_id = $1 AND tx_id = $2 LIMIT 1
+	`, cur.MissionID, p.TxID).Scan(&existingAttemptID); qErr == nil && existingAttemptID != "" {
+		if err := appendEvidenceEventTx(ctx, tx, existingAttemptID, p.TxID, nil,
+			"approval_issued:"+p.ApprovalID, "USER_APPROVAL_ISSUED", "USER",
+			ts, ts, map[string]any{
+				"approval_id":   p.ApprovalID,
+				"actor_user_id": p.OwnerUserID,
+				"amount_paise":  p.AmountPaise,
+				"currency":      p.Currency,
+				"expires_at":    exp.UTC().Format(time.RFC3339),
+			}); err != nil {
+			return nil, err
+		}
+	}
+
 	if _, err := appendChainedAuditEventTx(ctx, tx, AuditEventInput{
 		EventType: "TX_APPROVAL_ISSUED",
 		ActorType: "USER",
@@ -2412,50 +2430,68 @@ func (r *PostgresRepository) RecordCaptureOutcomeTx(ctx context.Context, prep *P
 // ── Payment Attempt Inspection ──────────────────────────────────────────────────────────
 
 type PaymentAttemptView struct {
-	AttemptID              string    `json:"attempt_id"`
-	TxID                   string    `json:"tx_id"`
-	AgentID                string    `json:"agent_id"`
-	MissionID              string    `json:"mission_id"`
-	MissionOwnerUserID     string    `json:"mission_owner_user_id"`
-	MissionVersion         uint64    `json:"mission_version"`
-	MerchantID             string    `json:"merchant_id"`
-	PayeeID                string    `json:"payee_id"`
-	AmountPaise            int64     `json:"amount_paise"`
-	Quantity               int32     `json:"quantity"`
-	Currency               string    `json:"currency"`
-	Decision               string    `json:"decision"`
-	State                  string    `json:"state"`
-	ReasonCodes            []string  `json:"reason_codes"`
-	PermitID               *string   `json:"permit_id,omitempty"`
-	PermitState            *string   `json:"permit_state,omitempty"`
-	ProviderRef            *string   `json:"provider_ref,omitempty"`
-	CaptureRef             *string   `json:"capture_ref,omitempty"`
-	ProviderIdempotencyKey *string   `json:"provider_idempotency_key,omitempty"`
-	CaptureIdempotencyKey  *string   `json:"capture_idempotency_key,omitempty"`
-	CreatedAt              time.Time `json:"created_at"`
-	UpdatedAt              time.Time `json:"updated_at"`
+	AttemptID                  string    `json:"attempt_id"`
+	TxID                       string    `json:"tx_id"`
+	AgentID                    string    `json:"agent_id"`
+	AgentName                  string    `json:"agent_name,omitempty"`
+	MissionID                  string    `json:"mission_id"`
+	MissionPurpose             string    `json:"mission_purpose,omitempty"`
+	MissionOwnerUserID         string    `json:"mission_owner_user_id"`
+	MissionVersion             uint64    `json:"mission_version"`
+	MerchantID                 string    `json:"merchant_id"`
+	MerchantName               string    `json:"merchant_name,omitempty"`
+	MerchantDomain             string    `json:"merchant_domain,omitempty"`
+	MerchantVerificationStatus string    `json:"merchant_verification_status,omitempty"`
+	PayeeID                    string    `json:"payee_id"`
+	CheckoutHash               string    `json:"checkout_hash"`
+	QuotedAmountPaise          *int64    `json:"quoted_amount_paise,omitempty"`
+	AmountPaise                int64     `json:"amount_paise"`
+	Quantity                   int32     `json:"quantity"`
+	Currency                   string    `json:"currency"`
+	Decision                   string    `json:"decision"`
+	State                      string    `json:"state"`
+	ReasonCodes                []string  `json:"reason_codes"`
+	AP2Verified                *bool     `json:"ap2_verified,omitempty"`
+	PermitID                   *string   `json:"permit_id,omitempty"`
+	PermitState                *string   `json:"permit_state,omitempty"`
+	ProviderRef                *string   `json:"provider_ref,omitempty"`
+	CaptureRef                 *string   `json:"capture_ref,omitempty"`
+	ProviderIdempotencyKey     *string   `json:"provider_idempotency_key,omitempty"`
+	CaptureIdempotencyKey      *string   `json:"capture_idempotency_key,omitempty"`
+	CreatedAt                  time.Time `json:"created_at"`
+	UpdatedAt                  time.Time `json:"updated_at"`
 }
 
-func (r *PostgresRepository) GetPaymentAttemptByTxID(ctx context.Context, txID string) (*PaymentAttemptView, error) {
+const selectPaymentAttemptViewSQL = `
+	SELECT a.attempt_id::text, a.tx_id, a.agent_id, COALESCE(ag.display_name, a.agent_id),
+	       a.mission_id, COALESCE(m.purpose, a.mission_id), m.owner_user_id::text,
+	       a.mission_version, a.merchant_id, COALESCE(mc.display_name, a.merchant_id),
+	       COALESCE(mc.canonical_domain, ''), COALESCE(mc.verification_status, ''),
+	       a.payee_id, a.checkout_hash, a.amount_paise, a.quantity,
+	       a.currency, a.decision, a.state, a.reason_codes,
+	       p.permit_id, p.state, a.provider_ref, a.capture_ref,
+	       a.provider_idempotency_key, a.capture_idempotency_key,
+	       a.response_json, a.created_at, a.updated_at
+	FROM payment_attempts a
+	JOIN missions m ON m.mission_id = a.mission_id
+	LEFT JOIN permits p ON p.attempt_id = a.attempt_id
+	LEFT JOIN merchants mc ON mc.merchant_id = a.merchant_id
+	LEFT JOIN agents ag ON ag.agent_id = a.agent_id
+`
+
+func scanPaymentAttemptView(row pgx.Row) (*PaymentAttemptView, error) {
 	var v PaymentAttemptView
-	err := r.pool.QueryRow(ctx, `
-		SELECT a.attempt_id::text, a.tx_id, a.agent_id, a.mission_id, m.owner_user_id::text,
-		       a.mission_version, a.merchant_id, a.payee_id, a.amount_paise, a.quantity,
-		       a.currency, a.decision, a.state, a.reason_codes,
-		       p.permit_id, p.state, a.provider_ref, a.capture_ref,
-		       a.provider_idempotency_key, a.capture_idempotency_key,
-		       a.created_at, a.updated_at
-		FROM payment_attempts a
-		JOIN missions m ON m.mission_id = a.mission_id
-		LEFT JOIN permits p ON p.attempt_id = a.attempt_id
-		WHERE a.tx_id = $1
-	`, txID).Scan(
-		&v.AttemptID, &v.TxID, &v.AgentID, &v.MissionID, &v.MissionOwnerUserID,
-		&v.MissionVersion, &v.MerchantID, &v.PayeeID, &v.AmountPaise, &v.Quantity,
+	var respRaw []byte
+	err := row.Scan(
+		&v.AttemptID, &v.TxID, &v.AgentID, &v.AgentName,
+		&v.MissionID, &v.MissionPurpose, &v.MissionOwnerUserID,
+		&v.MissionVersion, &v.MerchantID, &v.MerchantName,
+		&v.MerchantDomain, &v.MerchantVerificationStatus,
+		&v.PayeeID, &v.CheckoutHash, &v.AmountPaise, &v.Quantity,
 		&v.Currency, &v.Decision, &v.State, &v.ReasonCodes,
 		&v.PermitID, &v.PermitState, &v.ProviderRef, &v.CaptureRef,
 		&v.ProviderIdempotencyKey, &v.CaptureIdempotencyKey,
-		&v.CreatedAt, &v.UpdatedAt,
+		&respRaw, &v.CreatedAt, &v.UpdatedAt,
 	)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
@@ -2463,7 +2499,317 @@ func (r *PostgresRepository) GetPaymentAttemptByTxID(ctx context.Context, txID s
 		}
 		return nil, err
 	}
+	if v.ReasonCodes == nil {
+		v.ReasonCodes = []string{}
+	}
+	if len(respRaw) > 0 {
+		var meta struct {
+			ExpectedAmountPaise *int64 `json:"expected_amount_paise"`
+			AP2Verified         *bool  `json:"ap2_verified"`
+		}
+		if json.Unmarshal(respRaw, &meta) == nil {
+			v.QuotedAmountPaise = meta.ExpectedAmountPaise
+			v.AP2Verified = meta.AP2Verified
+		}
+	}
 	return &v, nil
+}
+
+func (r *PostgresRepository) GetPaymentAttemptByTxID(ctx context.Context, txID string) (*PaymentAttemptView, error) {
+	return scanPaymentAttemptView(r.pool.QueryRow(ctx, selectPaymentAttemptViewSQL+" WHERE a.tx_id = $1", txID))
+}
+
+// ListPaymentAttemptsByOwner returns strictly owner-scoped payment attempts newest-first.
+func (r *PostgresRepository) ListPaymentAttemptsByOwner(ctx context.Context, ownerUserID, statusFilter string, limit int) ([]PaymentAttemptView, error) {
+	if limit <= 0 || limit > 200 {
+		limit = 100
+	}
+	where := "WHERE m.owner_user_id = $1"
+	switch strings.ToLower(strings.TrimSpace(statusFilter)) {
+	case "", "all":
+	case "pending", "ask_user":
+		where += " AND a.decision = 'ASK_USER' AND a.state = 'ASK_USER'"
+	case "blocked":
+		where += " AND (a.decision = 'BLOCK' OR a.state = 'BLOCKED')"
+	case "completed", "succeeded":
+		where += " AND a.state = 'SUCCEEDED'"
+	case "cancelled", "aborted":
+		where += " AND a.state IN ('ABORTED', 'EXPIRED')"
+	case "failed":
+		where += " AND a.state = 'FAILED'"
+	case "awaiting":
+		where += " AND a.state IN ('ASK_USER', 'HELD', 'SENT', 'PROVIDER_AUTHORIZED', 'CAPTURE_SENT', 'UNKNOWN')"
+	}
+	query := selectPaymentAttemptViewSQL + " " + where + " ORDER BY a.created_at DESC LIMIT $2"
+	rows, err := r.pool.Query(ctx, query, ownerUserID, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []PaymentAttemptView
+	for rows.Next() {
+		v, err := scanPaymentAttemptView(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, *v)
+	}
+	return out, rows.Err()
+}
+
+// CancelAskUserAttemptTx durably cancels a paused ASK_USER payment attempt owned by ownerUserID,
+// voids any unconsumed approvals for that transaction, and appends VPEB + audit records atomically.
+func (r *PostgresRepository) CancelAskUserAttemptTx(ctx context.Context, txID, ownerUserID, reason string, now time.Time) (*PaymentAttemptView, error) {
+	tx, err := r.pool.Begin(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback(ctx)
+
+	var (
+		attemptID   string
+		missionID   string
+		ownerID     string
+		decision    string
+		state       string
+	)
+	err = tx.QueryRow(ctx, `
+		SELECT a.attempt_id::text, a.mission_id, m.owner_user_id::text, a.decision, a.state
+		FROM payment_attempts a
+		JOIN missions m ON m.mission_id = a.mission_id
+		WHERE a.tx_id = $1
+		FOR UPDATE OF a
+	`, txID).Scan(&attemptID, &missionID, &ownerID, &decision, &state)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, ErrNotFound
+		}
+		return nil, err
+	}
+	if ownerID != ownerUserID {
+		return nil, ErrForbidden
+	}
+	if decision != "ASK_USER" || !lifecycle.CanTransitionAttempt(state, lifecycle.AttemptAborted) {
+		return nil, ErrInvalidTransition
+	}
+
+	ts := now.UTC()
+	trimmedReason := strings.TrimSpace(reason)
+	if trimmedReason == "" {
+		trimmedReason = "Cancelled by user during step-up review"
+	}
+
+	if _, err := tx.Exec(ctx, `
+		UPDATE payment_attempts SET state = 'ABORTED', updated_at = $2 WHERE attempt_id = $1 AND state = 'ASK_USER'
+	`, attemptID, ts); err != nil {
+		return nil, err
+	}
+	if _, err := tx.Exec(ctx, `
+		UPDATE approvals SET voided_at = $3
+		WHERE mission_id = $1 AND tx_id = $2 AND consumed_at IS NULL AND voided_at IS NULL
+	`, missionID, txID, ts); err != nil {
+		return nil, err
+	}
+	if err := appendEvidenceEventTx(ctx, tx, attemptID, txID, nil,
+		"user_cancelled:"+attemptID, "USER_CANCELLED", "USER",
+		ts, ts, map[string]any{
+			"actor_user_id": ownerUserID,
+			"reason":        trimmedReason,
+			"attempt_state": lifecycle.AttemptAborted,
+		}); err != nil {
+		return nil, err
+	}
+	if _, err := appendChainedAuditEventTx(ctx, tx, AuditEventInput{
+		EventType:   "PAYMENT_USER_CANCELLED",
+		ActorType:   "USER",
+		ActorID:     &ownerUserID,
+		MissionID:   &missionID,
+		AttemptID:   &attemptID,
+		ReasonCodes: []string{"USER_CANCELLED"},
+		Payload:     map[string]any{"tx_id": txID, "reason": trimmedReason},
+		Now:         ts,
+	}); err != nil {
+		return nil, err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return nil, err
+	}
+	return r.GetPaymentAttemptByTxID(ctx, txID)
+}
+
+// ConsumerMerchantView exposes strictly non-secret merchant identity and verification status
+// enriched with mission/activity associations belonging exclusively to the requesting user.
+type ConsumerMerchantView struct {
+	MerchantID             string     `json:"merchant_id"`
+	DisplayName            string     `json:"display_name"`
+	CanonicalDomain        string     `json:"canonical_domain"`
+	AllowedSubdomains      []string   `json:"allowed_subdomains"`
+	RegisteredPayeeID      string     `json:"registered_payee_id"`
+	VerificationStatus     string     `json:"verification_status"`
+	Status                 string     `json:"status"`
+	AssociatedMissionIDs   []string   `json:"associated_mission_ids"`
+	AssociatedMissionNames []string   `json:"associated_mission_names"`
+	LastTxAt               *time.Time `json:"last_tx_at,omitempty"`
+}
+
+func (r *PostgresRepository) ListMerchantsForConsumer(ctx context.Context, ownerUserID string) ([]ConsumerMerchantView, error) {
+	rows, err := r.pool.Query(ctx, `
+		SELECT mc.merchant_id, mc.display_name, mc.canonical_domain, mc.allowed_subdomains,
+		       mc.registered_payee_id, mc.verification_status, mc.status,
+		       COALESCE(array_agg(DISTINCT m.mission_id) FILTER (WHERE m.mission_id IS NOT NULL), '{}'),
+		       COALESCE(array_agg(DISTINCT m.purpose) FILTER (WHERE m.purpose IS NOT NULL), '{}'),
+		       MAX(a.created_at)
+		FROM merchants mc
+		LEFT JOIN payment_attempts a ON a.merchant_id = mc.merchant_id
+		LEFT JOIN missions m ON m.mission_id = a.mission_id AND m.owner_user_id = $1
+		GROUP BY mc.merchant_id, mc.display_name, mc.canonical_domain, mc.allowed_subdomains,
+		         mc.registered_payee_id, mc.verification_status, mc.status
+		ORDER BY mc.display_name ASC, mc.merchant_id ASC
+	`, ownerUserID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []ConsumerMerchantView
+	for rows.Next() {
+		var m ConsumerMerchantView
+		if err := rows.Scan(
+			&m.MerchantID, &m.DisplayName, &m.CanonicalDomain, &m.AllowedSubdomains,
+			&m.RegisteredPayeeID, &m.VerificationStatus, &m.Status,
+			&m.AssociatedMissionIDs, &m.AssociatedMissionNames, &m.LastTxAt,
+		); err != nil {
+			return nil, err
+		}
+		if m.AllowedSubdomains == nil {
+			m.AllowedSubdomains = []string{}
+		}
+		if m.AssociatedMissionIDs == nil {
+			m.AssociatedMissionIDs = []string{}
+		}
+		if m.AssociatedMissionNames == nil {
+			m.AssociatedMissionNames = []string{}
+		}
+		out = append(out, m)
+	}
+	return out, rows.Err()
+}
+
+// ConsumerCapabilityGrantView exposes non-secret grant status for the owning user's missions.
+type ConsumerCapabilityGrantView struct {
+	GrantID   string     `json:"grant_id"`
+	MissionID string     `json:"mission_id"`
+	Scope     string     `json:"scope"`
+	Revoked   bool       `json:"revoked"`
+	RevokedAt *time.Time `json:"revoked_at,omitempty"`
+	ExpiresAt *time.Time `json:"expires_at,omitempty"`
+}
+
+// ConsumerAgentView exposes non-secret agent identity and user-scoped authority status.
+// Never includes token hashes, private keys, or other users' missions/activity.
+type ConsumerAgentView struct {
+	AgentID                string                        `json:"agent_id"`
+	DisplayName            string                        `json:"display_name"`
+	RegistrationStatus     string                        `json:"registration_status"`
+	AuthorityStatus        string                        `json:"authority_status"` // ACTIVE | REVOKED | NONE
+	RequireEd25519         bool                          `json:"require_ed25519"`
+	AssociatedMissionIDs   []string                      `json:"associated_mission_ids"`
+	AssociatedMissionNames []string                      `json:"associated_mission_names"`
+	CapabilityGrants       []ConsumerCapabilityGrantView `json:"capability_grants"`
+	LastActivityAt         *time.Time                    `json:"last_activity_at,omitempty"`
+}
+
+func (r *PostgresRepository) ListAgentsForConsumer(ctx context.Context, ownerUserID string, now time.Time) ([]ConsumerAgentView, error) {
+	ts := now.UTC()
+	rows, err := r.pool.Query(ctx, `
+		SELECT ag.agent_id, ag.display_name, ag.status, ag.require_ed25519,
+		       COALESCE(array_agg(DISTINCT m.mission_id) FILTER (WHERE m.mission_id IS NOT NULL), '{}'),
+		       COALESCE(array_agg(DISTINCT m.purpose) FILTER (WHERE m.purpose IS NOT NULL), '{}'),
+		       MAX(GREATEST(COALESCE(m.updated_at, ag.created_at), COALESCE(a.created_at, ag.created_at)))
+		FROM agents ag
+		LEFT JOIN missions m ON m.agent_id = ag.agent_id AND m.owner_user_id = $1
+		LEFT JOIN payment_attempts a ON a.agent_id = ag.agent_id AND a.mission_id = m.mission_id
+		GROUP BY ag.agent_id, ag.display_name, ag.status, ag.require_ed25519, ag.created_at
+		ORDER BY ag.display_name ASC, ag.agent_id ASC
+	`, ownerUserID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var agents []ConsumerAgentView
+	idxByID := make(map[string]int)
+	for rows.Next() {
+		var ag ConsumerAgentView
+		var dbStatus string
+		if err := rows.Scan(
+			&ag.AgentID, &ag.DisplayName, &dbStatus, &ag.RequireEd25519,
+			&ag.AssociatedMissionIDs, &ag.AssociatedMissionNames, &ag.LastActivityAt,
+		); err != nil {
+			return nil, err
+		}
+		if strings.ToUpper(dbStatus) == "ACTIVE" {
+			ag.RegistrationStatus = "REGISTERED"
+		} else {
+			ag.RegistrationStatus = strings.ToUpper(dbStatus)
+		}
+		ag.AuthorityStatus = "NONE"
+		ag.CapabilityGrants = []ConsumerCapabilityGrantView{}
+		if ag.AssociatedMissionIDs == nil {
+			ag.AssociatedMissionIDs = []string{}
+		}
+		if ag.AssociatedMissionNames == nil {
+			ag.AssociatedMissionNames = []string{}
+		}
+		idxByID[ag.AgentID] = len(agents)
+		agents = append(agents, ag)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+
+	gRows, err := r.pool.Query(ctx, `
+		SELECT cg.grant_id::text, cg.agent_id, cg.mission_id, cg.scope, cg.revoked, cg.revoked_at, cg.expires_at, m.status
+		FROM capability_grants cg
+		JOIN missions m ON m.mission_id = cg.mission_id
+		WHERE m.owner_user_id = $1
+		ORDER BY cg.issued_at DESC
+	`, ownerUserID)
+	if err != nil {
+		return nil, err
+	}
+	defer gRows.Close()
+
+	hasActive := make(map[string]bool)
+	hasRevoked := make(map[string]bool)
+	for gRows.Next() {
+		var g ConsumerCapabilityGrantView
+		var agID, missionStatus string
+		if err := gRows.Scan(&g.GrantID, &agID, &g.MissionID, &g.Scope, &g.Revoked, &g.RevokedAt, &g.ExpiresAt, &missionStatus); err != nil {
+			return nil, err
+		}
+		if idx, ok := idxByID[agID]; ok {
+			agents[idx].CapabilityGrants = append(agents[idx].CapabilityGrants, g)
+			if g.Scope == auth.CapabilityPaymentsCreate {
+				if g.Revoked {
+					hasRevoked[agID] = true
+				} else if (g.ExpiresAt == nil || ts.Before(*g.ExpiresAt)) && missionStatus != lifecycle.MissionRevoked && missionStatus != lifecycle.MissionExpired {
+					hasActive[agID] = true
+				}
+			}
+		}
+	}
+	if err := gRows.Err(); err != nil {
+		return nil, err
+	}
+	for i := range agents {
+		id := agents[i].AgentID
+		if hasActive[id] {
+			agents[i].AuthorityStatus = "ACTIVE"
+		} else if hasRevoked[id] {
+			agents[i].AuthorityStatus = "REVOKED"
+		}
+	}
+	return agents, nil
 }
 
 // ── Recovery Worker Store Implementation ────────────────────────────────────────────────

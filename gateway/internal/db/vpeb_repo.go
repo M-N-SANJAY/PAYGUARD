@@ -440,13 +440,73 @@ func (r *PostgresRepository) queryEvidenceAttempts(ctx context.Context, whereSQL
 		return nil, err
 	}
 
-	// Load and verify ordered lifecycle events for each attempt.
+	// Load and verify ordered lifecycle events for each attempt, and populate recorded user decision evidence.
 	for i := range results {
 		evs, err := r.loadAndVerifyEvidenceEvents(ctx, results[i].Meta.AttemptID)
 		if err != nil {
 			return nil, err
 		}
 		results[i].Meta.Events = evs
+
+		// Check recorded user approval (never exposes HMAC tag or secrets).
+		var (
+			apprID     string
+			actorID    string
+			issuedAt   time.Time
+			consumedAt *time.Time
+			voidedAt   *time.Time
+		)
+		aErr := r.pool.QueryRow(ctx, `
+			SELECT approval_id, approved_by_user_id::text, issued_at, consumed_at, voided_at
+			FROM approvals
+			WHERE mission_id = $1 AND tx_id = $2
+			ORDER BY issued_at DESC
+			LIMIT 1
+		`, results[i].Meta.MissionID, results[i].Meta.TxID).Scan(&apprID, &actorID, &issuedAt, &consumedAt, &voidedAt)
+		if aErr == nil {
+			action := "APPROVE_ONCE"
+			outcome := "APPROVAL_ISSUED"
+			tsStr := issuedAt.UTC().Format(time.RFC3339)
+			if consumedAt != nil {
+				outcome = "APPROVED_AND_CONSUMED"
+				tsStr = consumedAt.UTC().Format(time.RFC3339)
+			} else if voidedAt != nil {
+				outcome = "APPROVAL_VOIDED"
+				tsStr = voidedAt.UTC().Format(time.RFC3339)
+			}
+			results[i].Meta.UserDecisionMeta = &evidence.UserDecisionSection{
+				ApprovalID:            &apprID,
+				AuthenticatedActorRef: &actorID,
+				RecordedAction:        &action,
+				DecisionOutcome:       &outcome,
+				DecisionTimestamp:     &tsStr,
+			}
+		} else if !errors.Is(aErr, pgx.ErrNoRows) {
+			if isEvidenceSchemaError(aErr) {
+				return nil, fmt.Errorf("%w: %v", ErrEvidenceSchemaMissing, aErr)
+			}
+			return nil, aErr
+		}
+
+		// Override/populate with explicit USER_CANCELLED event if recorded.
+		for _, ev := range evs {
+			if ev.EventType == "USER_CANCELLED" {
+				action := "CANCEL_PAYMENT"
+				outcome := "CANCELLED_BY_USER"
+				tsStr := ev.OccurredAt
+				var actorRef *string
+				if rawActor, ok := ev.Payload["actor_user_id"].(string); ok && rawActor != "" {
+					actorRef = &rawActor
+				}
+				results[i].Meta.UserDecisionMeta = &evidence.UserDecisionSection{
+					RecordedAction:        &action,
+					AuthenticatedActorRef: actorRef,
+					DecisionOutcome:       &outcome,
+					DecisionTimestamp:     &tsStr,
+				}
+				break
+			}
+		}
 	}
 	return results, nil
 }

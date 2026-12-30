@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import { ShieldX, AlertCircle, UserX, Shield, CheckCircle2, Bot, Receipt, ShieldCheck } from 'lucide-react';
 import { useApp } from '../context/AppContext';
@@ -6,19 +6,48 @@ import { paymentService } from '../services/paymentService';
 import { FocusedShell } from '../components/layout/FocusedShell';
 import { Button } from '../components/ui/Button';
 import { StatusBadge } from '../components/ui/StatusBadge';
-import { EmptyState, ErrorBanner } from '../components/ui/Feedback';
+import { EmptyState, ErrorBanner, LoadingState } from '../components/ui/Feedback';
 import { formatPaiseINR } from '../utils/money';
-import { formatTimestampIST, reasonCodeToPlainLanguage } from '../utils/format';
+import { formatTimestampIST, mapPaymentAttemptToActivity, reasonCodeToPlainLanguage } from '../utils/format';
+import type { ActivityRecord } from '../types/domain';
 
 export const HardBlockPage: React.FC = () => {
   const { txId } = useParams<{ txId: string }>();
-  const { activity, mode, revokeAssistantLocal } = useApp();
+  const { activity, mode, isAuthenticated, revokeAssistantLocal, addLookedUpActivity } = useApp();
   const [detailsOpen, setDetailsOpen] = useState(false);
   const [revoked, setRevoked] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  const record = activity.find((r) => r.tx_id === txId);
+  const cached = activity.find((r) => r.tx_id === txId);
+  const [record, setRecord] = useState<ActivityRecord | undefined>(cached);
+
+  useEffect(() => {
+    setRecord(cached);
+    if (!cached && mode === 'live' && isAuthenticated && txId) {
+      setLoading(true);
+      paymentService
+        .getPaymentAttempt(txId)
+        .then((att) => {
+          const mapped = mapPaymentAttemptToActivity(att);
+          addLookedUpActivity(mapped);
+          setRecord(mapped);
+        })
+        .catch((err) => {
+          setError(err instanceof Error ? err.message : 'Unable to load security event.');
+        })
+        .finally(() => setLoading(false));
+    }
+  }, [cached, mode, isAuthenticated, txId, addLookedUpActivity]);
+
+  if (loading) {
+    return (
+      <FocusedShell backTo="/activity" backLabel="Activity">
+        <LoadingState label="Loading security event..." />
+      </FocusedShell>
+    );
+  }
 
   if (!record) {
     return (

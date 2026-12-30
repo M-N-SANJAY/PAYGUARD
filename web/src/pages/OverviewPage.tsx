@@ -318,7 +318,7 @@ export const OverviewPage: React.FC = () => {
             <div className="p-space-8 text-center">
               <p className="font-body text-body-md text-on-surface-variant">
                 {mode === 'live'
-                  ? 'Bulk payment history listing is not yet exposed by the gateway. Use Activity to look up a transaction by ID.'
+                  ? 'No payment attempts recorded yet for your account. Once an assistant initiates a payment, it will appear here.'
                   : 'No payment activity recorded yet.'}
               </p>
             </div>

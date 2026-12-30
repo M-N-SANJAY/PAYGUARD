@@ -45,6 +45,9 @@ var legalAttemptTransitions = map[string]map[string]bool{
 		AttemptAskUser: true,
 		AttemptHeld:    true,
 	},
+	AttemptAskUser: {
+		AttemptAborted: true, // explicit user cancellation during step-up review
+	},
 	AttemptHeld: {
 		AttemptSent:    true,
 		AttemptAborted: true,
@@ -157,7 +160,7 @@ func CanTransitionMission(from, to string) bool {
 // IsTerminalAttempt returns true for states from which no further transitions are allowed.
 func IsTerminalAttempt(state string) bool {
 	switch state {
-	case AttemptBlocked, AttemptAskUser, AttemptSucceeded, AttemptFailed, AttemptAborted, AttemptExpired:
+	case AttemptBlocked, AttemptSucceeded, AttemptFailed, AttemptAborted, AttemptExpired:
 		return true
 	default:
 		return false

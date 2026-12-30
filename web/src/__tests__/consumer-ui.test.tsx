@@ -395,4 +395,145 @@ describe('PAYGUARD Consumer UI baseline', () => {
     expect(screen.getByRole('button', { name: /Add passkey/i })).toBeInTheDocument();
     expect(window.localStorage?.length ?? 0).toBe(0);
   });
+
+  it('hydrates live merchants, agents, and pending payments and sends real cancel/approval requests', async () => {
+    window.sessionStorage.setItem('payguard_session_token', 'pg_sess_conn_test');
+    const calls: Array<{ url: string; method: string; body?: string }> = [];
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      const method = init?.method ?? 'GET';
+      calls.push({ url, method, body: typeof init?.body === 'string' ? init.body : undefined });
+
+      if (url.includes('/v1/auth/session')) {
+        return new Response(
+          JSON.stringify({
+            session_id: 'sess-conn',
+            user_id: 'user-1',
+            username: 'alice@payguard.dev',
+            display_name: 'Alice',
+            auth_method: 'WEBAUTHN_PASSKEY',
+            created_at: '2026-12-30T10:00:00Z',
+            expires_at: '2026-12-30T10:10:00Z',
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url === '/v1/merchants' && method === 'GET') {
+        return new Response(
+          JSON.stringify({
+            merchants: [
+              {
+                merchant_id: 'MER_LIVE_1',
+                display_name: 'LiveMart India',
+                canonical_domain: 'livemart.in',
+                allowed_subdomains: ['checkout.livemart.in'],
+                registered_payee_id: 'PAYEE_LM',
+                verification_status: 'VERIFIED',
+                status: 'ACTIVE',
+                associated_mission_ids: ['MIS_1'],
+                associated_mission_names: ['Groceries'],
+              },
+            ],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url === '/v1/agents' && method === 'GET') {
+        return new Response(
+          JSON.stringify({
+            agents: [
+              {
+                agent_id: 'AGT_LIVE_1',
+                display_name: 'Live Assistant',
+                registration_status: 'REGISTERED',
+                authority_status: 'ACTIVE',
+                require_ed25519: true,
+                associated_mission_ids: ['MIS_1'],
+                associated_mission_names: ['Groceries'],
+                capability_grants: [
+                  { grant_id: 'GRT_1', mission_id: 'MIS_1', scope: 'payments:create', revoked: false },
+                ],
+              },
+            ],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url.startsWith('/v1/payments') && method === 'GET' && !url.includes('/cancel')) {
+        return new Response(
+          JSON.stringify({
+            payments: [
+              {
+                attempt_id: 'att-1',
+                tx_id: 'TX_LIVE_ASK',
+                agent_id: 'AGT_LIVE_1',
+                agent_name: 'Live Assistant',
+                mission_id: 'MIS_1',
+                mission_purpose: 'Groceries',
+                mission_owner_user_id: 'user-1',
+                mission_version: 1,
+                merchant_id: 'MER_LIVE_1',
+                merchant_name: 'LiveMart India',
+                merchant_domain: 'livemart.in',
+                merchant_verification_status: 'VERIFIED',
+                payee_id: 'PAYEE_LM',
+                checkout_hash: 'chk_live_real_hash',
+                quoted_amount_paise: 100000,
+                amount_paise: 115000,
+                quantity: 1,
+                currency: 'INR',
+                decision: 'ASK_USER',
+                state: 'ASK_USER',
+                reason_codes: ['PRICE_DRIFT_EXCEEDED'],
+                created_at: '2026-12-30T10:00:00Z',
+                updated_at: '2026-12-30T10:00:00Z',
+              },
+            ],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url.includes('/v1/payments/TX_LIVE_ASK/cancel') && method === 'POST') {
+        return new Response(
+          JSON.stringify({
+            attempt_id: 'att-1',
+            tx_id: 'TX_LIVE_ASK',
+            agent_id: 'AGT_LIVE_1',
+            mission_id: 'MIS_1',
+            mission_owner_user_id: 'user-1',
+            mission_version: 1,
+            merchant_id: 'MER_LIVE_1',
+            payee_id: 'PAYEE_LM',
+            checkout_hash: 'chk_live_real_hash',
+            amount_paise: 115000,
+            quantity: 1,
+            currency: 'INR',
+            decision: 'ASK_USER',
+            state: 'ABORTED',
+            reason_codes: ['PRICE_DRIFT_EXCEEDED'],
+            created_at: '2026-12-30T10:00:00Z',
+            updated_at: '2026-12-30T10:01:00Z',
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      return new Response(JSON.stringify({ missions: [], gateway_status: 'ok' }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    });
+
+    const user = userEvent.setup();
+    renderAt('/merchants', 'live');
+    expect(await screen.findByText('LiveMart India')).toBeInTheDocument();
+    expect(screen.getByText('livemart.in')).toBeInTheDocument();
+
+    renderAt('/decisions/TX_LIVE_ASK', 'live');
+    await user.click(await screen.findByRole('button', { name: /Cancel payment/i }));
+    await waitFor(() => {
+      expect(calls.some((c) => c.url.includes('/v1/payments/TX_LIVE_ASK/cancel') && c.method === 'POST')).toBe(true);
+    });
+    expect(await screen.findByText(/Payment cancelled/i)).toBeInTheDocument();
+  });
 });

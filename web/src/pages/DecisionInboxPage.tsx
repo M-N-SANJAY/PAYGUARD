@@ -4,12 +4,12 @@ import { ChevronRight } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import { PageHeader } from '../components/ui/PageHeader';
 import { StatusBadge } from '../components/ui/StatusBadge';
-import { EmptyState, ErrorBanner } from '../components/ui/Feedback';
+import { EmptyState } from '../components/ui/Feedback';
 import { formatPaiseINR } from '../utils/money';
 import { formatShortTimeIST } from '../utils/format';
 
 export const DecisionInboxPage: React.FC = () => {
-  const { pendingDecisions, mode } = useApp();
+  const { pendingDecisions } = useApp();
   const [assistantFilter, setAssistantFilter] = useState('all');
 
   const assistantOptions = useMemo(
@@ -28,14 +28,6 @@ export const DecisionInboxPage: React.FC = () => {
         title="Decision inbox"
         description="Payment requests paused by PAYGUARD that genuinely await your one-time decision."
       />
-
-      {mode === 'live' && (
-        <ErrorBanner
-          tone="info"
-          title="Pending queue endpoint not yet exposed"
-          message="In live mode, the gateway does not yet expose GET /v1/payments?status=pending. You can inspect a known transaction ID from the Activity page."
-        />
-      )}
 
       {assistantOptions.length > 1 && (
         <div className="flex items-center gap-space-3">

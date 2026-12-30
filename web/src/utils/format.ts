@@ -154,29 +154,36 @@ export function mapPaymentAttemptToActivity(att: PaymentAttemptView): ActivityRe
     outcome = 'awaiting';
   } else if (['SUCCEEDED', 'CAPTURED', 'SETTLED'].includes(s)) {
     outcome = 'completed';
-  } else if (['CANCELLED', 'VOIDED', 'EXPIRED'].includes(s)) {
+  } else if (['CANCELLED', 'ABORTED', 'VOIDED', 'EXPIRED'].includes(s)) {
     outcome = 'cancelled';
-  } else if (['AUTHORIZED', 'SENT', 'PROVIDER_AUTHORIZED', 'CAPTURE_SENT', 'UNKNOWN'].includes(s)) {
+  } else if (['AUTHORIZED', 'HELD', 'SENT', 'PROVIDER_AUTHORIZED', 'CAPTURE_SENT', 'UNKNOWN'].includes(s)) {
     outcome = 'awaiting';
   }
 
   const firstReason = att.reason_codes[0] ? reasonCodeToPlainLanguage(att.reason_codes[0]) : 'Recorded payment attempt.';
+  const merchantTrusted = att.merchant_verification_status
+    ? att.merchant_verification_status.toUpperCase() === 'VERIFIED'
+    : d !== 'BLOCK';
+  const ap2Status =
+    att.ap2_verified === true ? 'VERIFIED' : att.ap2_verified === false ? 'FAILED' : 'NOT_PRESENT';
+
   return {
     tx_id: att.tx_id,
     reference: att.tx_id,
     merchant_id: att.merchant_id,
-    merchant_name: att.merchant_id,
-    merchant_domain: 'Unavailable in current payment response',
-    merchant_trusted: d !== 'BLOCK',
+    merchant_name: att.merchant_name || att.merchant_id,
+    merchant_domain: att.merchant_domain || 'Unavailable in current payment response',
+    merchant_trusted: merchantTrusted,
     payee_id: att.payee_id,
     agent_id: att.agent_id,
-    agent_name: att.agent_id,
+    agent_name: att.agent_name || att.agent_id,
     mission_id: att.mission_id,
-    mission_name: att.mission_id,
+    mission_name: att.mission_purpose || att.mission_id,
     mission_version: att.mission_version,
     currency: att.currency || 'INR',
+    quoted_amount_paise: att.quoted_amount_paise,
     requested_amount_paise: att.amount_paise,
-    checkout_hash: '',
+    checkout_hash: att.checkout_hash ?? '',
     decision: d === 'ALLOW' || d === 'ASK_USER' ? d : 'BLOCK',
     outcome,
     backend_state: att.state,
@@ -184,10 +191,11 @@ export function mapPaymentAttemptToActivity(att: PaymentAttemptView): ActivityRe
     permit_state: att.permit_state,
     provider_ref: att.provider_ref,
     capture_ref: att.capture_ref,
-    allow_step_up_approval: d === 'ASK_USER' && outcome === 'awaiting',
-    provider_confirmed_no_debit: false,
+    allow_step_up_approval: d === 'ASK_USER' && outcome === 'awaiting' && Boolean(att.checkout_hash),
+    provider_confirmed_no_debit: d === 'BLOCK' || s === 'ABORTED',
     summary: firstReason,
     reason_codes: att.reason_codes ?? [],
+    ap2_status: ap2Status,
     timestamp_iso: att.created_at,
     permit_timestamps: {
       Issued: att.permit_id ? att.created_at : undefined,

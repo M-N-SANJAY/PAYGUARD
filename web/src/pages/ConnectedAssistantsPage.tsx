@@ -11,7 +11,7 @@ import { formatShortTimeIST } from '../utils/format';
 import type { AssistantSummary } from '../types/domain';
 
 export const ConnectedAssistantsPage: React.FC = () => {
-  const { assistants, mode, revokeAssistantLocal } = useApp();
+  const { assistants, mode, revokeAssistantLocal, refreshAssistants } = useApp();
   const [target, setTarget] = useState<AssistantSummary | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -24,12 +24,25 @@ export const ConnectedAssistantsPage: React.FC = () => {
     setNotice(null);
     try {
       if (mode === 'live') {
-        const missionId = target.associated_mission_ids[0];
-        if (!missionId) {
+        const missionIds = target.associated_mission_ids;
+        if (missionIds.length === 0) {
           throw new Error('No associated Mission found to revoke payment capability.');
         }
-        await paymentService.revokeAssistantCapability(target.agent_id, missionId);
-        revokeAssistantLocal(target.agent_id, missionId);
+        let revokedCount = 0;
+        let lastErr: unknown = null;
+        for (const missionId of missionIds) {
+          try {
+            await paymentService.revokeAssistantCapability(target.agent_id, missionId);
+            revokedCount += 1;
+          } catch (err) {
+            lastErr = err;
+          }
+        }
+        if (revokedCount === 0 && lastErr) {
+          throw lastErr;
+        }
+        revokeAssistantLocal(target.agent_id, missionIds[0]);
+        await refreshAssistants();
       } else {
         revokeAssistantLocal(target.agent_id, target.associated_mission_ids[0]);
       }
@@ -48,14 +61,6 @@ export const ConnectedAssistantsPage: React.FC = () => {
         title="Connected assistants"
         description="A registered assistant has an identity in PAYGUARD, but can only initiate payments when it holds active payment authority for an approved Mission."
       />
-
-      {mode === 'live' && (
-        <ErrorBanner
-          tone="info"
-          title="Consumer registry endpoint limitation"
-          message="The gateway does not yet expose a consumer GET /v1/agents listing endpoint. Assistants shown below are derived from your active Missions. Revoking access calls POST /v1/agents/{agent_id}/capabilities/revoke."
-        />
-      )}
 
       {error && <ErrorBanner message={error} />}
       {notice && <ErrorBanner tone="info" message={notice} />}

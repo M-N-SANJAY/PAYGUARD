@@ -117,17 +117,25 @@ export interface PaymentAttemptView {
   attempt_id: string;
   tx_id: string;
   agent_id: string;
+  agent_name?: string;
   mission_id: string;
+  mission_purpose?: string;
   mission_owner_user_id: string;
   mission_version: number;
   merchant_id: string;
+  merchant_name?: string;
+  merchant_domain?: string;
+  merchant_verification_status?: string;
   payee_id: string;
+  checkout_hash?: string;
+  quoted_amount_paise?: number;
   amount_paise: number;
   quantity: number;
   currency: string;
   decision: 'ALLOW' | 'ASK_USER' | 'BLOCK' | string;
   state: string;
   reason_codes: string[];
+  ap2_verified?: boolean;
   permit_id?: string;
   permit_state?: string;
   provider_ref?: string;
@@ -136,6 +144,40 @@ export interface PaymentAttemptView {
   capture_idempotency_key?: string;
   created_at: string;
   updated_at: string;
+}
+
+export interface ConsumerMerchantView {
+  merchant_id: string;
+  display_name: string;
+  canonical_domain: string;
+  allowed_subdomains: string[];
+  registered_payee_id: string;
+  verification_status: 'VERIFIED' | 'UNVERIFIED' | 'FLAGGED_LOOKALIKE' | 'PENDING' | 'REVOKED' | string;
+  status: string;
+  associated_mission_ids: string[];
+  associated_mission_names: string[];
+  last_tx_at?: string;
+}
+
+export interface ConsumerCapabilityGrantView {
+  grant_id: string;
+  mission_id: string;
+  scope: string;
+  revoked: boolean;
+  revoked_at?: string;
+  expires_at?: string;
+}
+
+export interface ConsumerAgentView {
+  agent_id: string;
+  display_name: string;
+  registration_status: 'REGISTERED' | 'UNREGISTERED' | string;
+  authority_status: 'ACTIVE' | 'REVOKED' | 'NONE' | string;
+  require_ed25519: boolean;
+  associated_mission_ids: string[];
+  associated_mission_names: string[];
+  capability_grants: ConsumerCapabilityGrantView[];
+  last_activity_at?: string;
 }
 
 export interface UserSummary {

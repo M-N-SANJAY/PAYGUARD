@@ -3,7 +3,7 @@ import { Link } from 'react-router-dom';
 import { useApp } from '../context/AppContext';
 import { PageHeader } from '../components/ui/PageHeader';
 import { StatusBadge } from '../components/ui/StatusBadge';
-import { EmptyState, ErrorBanner } from '../components/ui/Feedback';
+import { EmptyState } from '../components/ui/Feedback';
 import { formatDateOnly } from '../utils/format';
 
 export const TrustedMerchantsPage: React.FC = () => {
@@ -16,18 +16,14 @@ export const TrustedMerchantsPage: React.FC = () => {
         description="Exact canonical domains and verification status used to prevent merchant impersonation and payee substitution."
       />
 
-      {mode === 'live' && (
-        <ErrorBanner
-          tone="info"
-          title="Read-only consumer endpoint not yet exposed"
-          message="Merchant registry endpoints (/v1/merchants) are currently admin-only on the PAYGUARD gateway. To preserve security isolation, browser code never calls administrative endpoints."
-        />
-      )}
-
       {merchants.length === 0 ? (
         <EmptyState
-          title="No trusted merchant list available"
-          description="A consumer-scoped GET /v1/merchants endpoint is required to display live merchant verifications here without exposing administrative credentials."
+          title="No trusted merchants onboarded yet"
+          description={
+            mode === 'live'
+              ? 'No merchants are registered on this PAYGUARD gateway yet. Onboard verified merchants through the administrative merchant registry API.'
+              : 'No merchants match the current view.'
+          }
         />
       ) : (
         <section className="bg-surface-container border border-outline-variant rounded-lg overflow-hidden">

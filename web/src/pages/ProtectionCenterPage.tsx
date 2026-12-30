@@ -32,12 +32,9 @@ export const ProtectionCenterPage: React.FC = () => {
     },
     {
       label: 'Merchant policies',
-      value: mode === 'live' ? 'Server enforced' : `${trustedMerchants.length} trusted`,
-      detail:
-        mode === 'live'
-          ? 'Verified-merchant checks enforced server-side on every request (consumer list endpoint pending)'
-          : 'Exact canonical domain and registered payee checks active',
-      tone: 'teal' as const,
+      value: `${trustedMerchants.length} trusted`,
+      detail: 'Exact canonical domain and registered payee checks enforced server-side on every request',
+      tone: trustedMerchants.length > 0 || mode === 'live' ? ('teal' as const) : ('neutral' as const),
       link: '/merchants',
     },
     {

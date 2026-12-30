@@ -1,5 +1,7 @@
 import type {
   CapabilityGrantView,
+  ConsumerAgentView,
+  ConsumerMerchantView,
   GatewayHealth,
   PaymentAttemptView,
   RiskHealth,
@@ -7,8 +9,39 @@ import type {
 import { apiRequest } from './apiClient';
 
 export const paymentService = {
+  async listPayments(status?: string, limit = 100): Promise<PaymentAttemptView[]> {
+    const params = new URLSearchParams();
+    if (status && status !== 'all') params.set('status', status);
+    if (limit > 0) params.set('limit', String(limit));
+    const qs = params.toString();
+    const res = await apiRequest<{ payments: PaymentAttemptView[] }>(
+      qs ? `/v1/payments?${qs}` : '/v1/payments',
+    );
+    return res.payments ?? [];
+  },
+
   async getPaymentAttempt(txId: string): Promise<PaymentAttemptView> {
     return apiRequest<PaymentAttemptView>(`/v1/payments/${encodeURIComponent(txId.trim())}`);
+  },
+
+  async cancelPayment(
+    txId: string,
+    reason = 'Cancelled by user during step-up review',
+  ): Promise<PaymentAttemptView> {
+    return apiRequest<PaymentAttemptView>(
+      `/v1/payments/${encodeURIComponent(txId.trim())}/cancel`,
+      { method: 'POST', body: { reason } },
+    );
+  },
+
+  async listMerchants(): Promise<ConsumerMerchantView[]> {
+    const res = await apiRequest<{ merchants: ConsumerMerchantView[] }>('/v1/merchants');
+    return res.merchants ?? [];
+  },
+
+  async listAgents(): Promise<ConsumerAgentView[]> {
+    const res = await apiRequest<{ agents: ConsumerAgentView[] }>('/v1/agents');
+    return res.agents ?? [];
   },
 
   async reconcilePayment(txId: string): Promise<{ tx_id: string; state: string }> {

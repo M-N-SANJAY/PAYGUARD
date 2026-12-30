@@ -1,9 +1,12 @@
 package server
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"net/http"
+	"strconv"
+	"strings"
 
 	"github.com/payguard/gateway/internal/db"
 	"github.com/payguard/gateway/internal/lifecycle"
@@ -454,6 +457,74 @@ func (s *Server) handleCapturePayment(w http.ResponseWriter, r *http.Request) {
 		resp["provider_code"] = capRes.Code
 	}
 	writeJSON(w, http.StatusOK, resp)
+}
+
+func (s *Server) handleListPayments(w http.ResponseWriter, r *http.Request) {
+	pg, ok := s.requireDurableDB(w)
+	if !ok {
+		return
+	}
+	sess, ok := s.requireUserSession(w, r)
+	if !ok {
+		return
+	}
+	statusFilter := r.URL.Query().Get("status")
+	limit := 100
+	if rawLim := strings.TrimSpace(r.URL.Query().Get("limit")); rawLim != "" {
+		if n, err := strconv.Atoi(rawLim); err == nil && n > 0 && n <= 200 {
+			limit = n
+		}
+	}
+	payments, err := pg.ListPaymentAttemptsByOwner(r.Context(), sess.User.ID, statusFilter, limit)
+	if err != nil {
+		writeError(w, http.StatusServiceUnavailable, "DATABASE_UNAVAILABLE", "failed to list payments")
+		return
+	}
+	if payments == nil {
+		payments = []db.PaymentAttemptView{}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"payments": payments})
+}
+
+func (s *Server) handleCancelPayment(w http.ResponseWriter, r *http.Request) {
+	pg, ok := s.requireDurableDB(w)
+	if !ok {
+		return
+	}
+	sess, ok := s.requireUserSession(w, r)
+	if !ok {
+		return
+	}
+	body, err := readBoundedBody(w, r, maxDispatchBodyBytes)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "INVALID_REQUEST", err.Error())
+		return
+	}
+	var req struct {
+		Reason string `json:"reason,omitempty"`
+	}
+	if len(bytes.TrimSpace(body)) > 0 {
+		if err := decodeStrictJSONBytes(body, &req); err != nil {
+			writeError(w, http.StatusBadRequest, "INVALID_REQUEST", err.Error())
+			return
+		}
+	}
+	txID := r.PathValue("tx_id")
+	updated, err := pg.CancelAskUserAttemptTx(r.Context(), txID, sess.User.ID, req.Reason, s.nowFn())
+	if err != nil {
+		switch {
+		case errors.Is(err, db.ErrNotFound):
+			writeError(w, http.StatusNotFound, "PAYMENT_NOT_FOUND", err.Error())
+		case errors.Is(err, db.ErrForbidden):
+			writeError(w, http.StatusForbidden, "MISSION_OWNERSHIP_REQUIRED", "payment belongs to another user")
+		case errors.Is(err, db.ErrInvalidTransition):
+			writeError(w, http.StatusConflict, "PAYMENT_NOT_CANCELLABLE", "only paused ASK_USER payments can be cancelled by the user")
+		default:
+			writeError(w, http.StatusServiceUnavailable, "DATABASE_UNAVAILABLE", "failed to cancel payment")
+		}
+		return
+	}
+	writeJSON(w, http.StatusOK, updated)
 }
 
 func (s *Server) handleGetPaymentAttempt(w http.ResponseWriter, r *http.Request) {

@@ -97,7 +97,7 @@ export const ActivityPage: React.FC = () => {
           <div className="min-w-0">
             <p className="font-label text-label-md text-on-surface">Look up a payment by Transaction ID</p>
             <p className="font-body text-body-sm text-on-surface-variant">
-              Bulk listing (GET /v1/payments) is not yet exposed by the gateway; inspect any transaction via GET /v1/payments/{'{tx_id}'}.
+              Live payment attempts load automatically from your account; use this field to jump directly to a specific transaction ID.
             </p>
           </div>
           <form onSubmit={handleLookup} className="flex items-center gap-space-2 shrink-0">

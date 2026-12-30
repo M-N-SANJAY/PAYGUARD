@@ -82,11 +82,14 @@ export async function apiRequest<T>(
   } = {},
 ): Promise<T> {
   // Defense-in-depth: consumer UI must never call admin-only endpoints directly.
+  // Only the strictly consumer-scoped read-only GET /v1/merchants list is permitted.
+  const method = options.method ?? 'GET';
+  const isConsumerMerchantList = method === 'GET' && path === '/v1/merchants';
   if (
     path.startsWith('/v1/audit') ||
     path.startsWith('/v1/arena') ||
     path === '/v1/agents/register' ||
-    path.startsWith('/v1/merchants')
+    (path.startsWith('/v1/merchants') && !isConsumerMerchantList)
   ) {
     throw new ApiClientError(
       'FORBIDDEN',

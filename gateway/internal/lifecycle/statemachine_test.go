@@ -18,11 +18,20 @@ func TestRandomizedStateTransitionsFailClosed(t *testing.T) {
 	}
 
 	// Terminal states must never transition anywhere.
-	for _, from := range []string{AttemptBlocked, AttemptAskUser, AttemptSucceeded, AttemptFailed, AttemptAborted, AttemptExpired} {
+	for _, from := range []string{AttemptBlocked, AttemptSucceeded, AttemptFailed, AttemptAborted, AttemptExpired} {
 		for _, to := range attemptStates {
 			if CanTransitionAttempt(from, to) {
 				t.Fatalf("illegal transition from terminal attempt state %s -> %s", from, to)
 			}
+		}
+	}
+	// ASK_USER may only transition to ABORTED on explicit user cancellation (never HELD/SENT directly).
+	if !CanTransitionAttempt(AttemptAskUser, AttemptAborted) {
+		t.Fatalf("expected ASK_USER -> ABORTED to be legal for user cancellation")
+	}
+	for _, forbidden := range []string{AttemptHeld, AttemptSent, AttemptProviderAuthorized, AttemptCaptureSent, AttemptSucceeded} {
+		if CanTransitionAttempt(AttemptAskUser, forbidden) {
+			t.Fatalf("illegal transition from ASK_USER -> %s", forbidden)
 		}
 	}
 	for _, from := range []string{PermitCaptured, PermitProviderDeclined, PermitAbortedOnRevocation, PermitExpired} {

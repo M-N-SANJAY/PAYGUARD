@@ -1,25 +1,55 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { Link, Navigate, useParams } from 'react-router-dom';
 import { PauseCircle, Ban, ChevronDown, ChevronUp, CheckCircle2, Lock } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import { missionService } from '../services/missionService';
+import { paymentService } from '../services/paymentService';
 import { FocusedShell } from '../components/layout/FocusedShell';
 import { Button } from '../components/ui/Button';
 import { StatusBadge } from '../components/ui/StatusBadge';
-import { EmptyState, ErrorBanner } from '../components/ui/Feedback';
+import { EmptyState, ErrorBanner, LoadingState } from '../components/ui/Feedback';
 import { computeDriftBps, formatBpsPercent, formatPaiseINR } from '../utils/money';
-import { formatTimestampIST } from '../utils/format';
+import { formatTimestampIST, mapPaymentAttemptToActivity } from '../utils/format';
+import type { ActivityRecord } from '../types/domain';
 
 export const PaymentDecisionPage: React.FC = () => {
   const { txId } = useParams<{ txId: string }>();
-  const { activity, mode, isAuthenticated, updateActivityRecord } = useApp();
+  const { activity, mode, isAuthenticated, updateActivityRecord, addLookedUpActivity, refreshActivity } = useApp();
   const [detailsOpen, setDetailsOpen] = useState(false);
   const [confirming, setConfirming] = useState(false);
   const [resolved, setResolved] = useState<'cancelled' | 'approved' | null>(null);
   const [busy, setBusy] = useState(false);
+  const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  const record = activity.find((r) => r.tx_id === txId);
+  const cached = activity.find((r) => r.tx_id === txId);
+  const [record, setRecord] = useState<ActivityRecord | undefined>(cached);
+
+  useEffect(() => {
+    setRecord(cached);
+    if (!cached && mode === 'live' && isAuthenticated && txId) {
+      setLoading(true);
+      paymentService
+        .getPaymentAttempt(txId)
+        .then((att) => {
+          const mapped = mapPaymentAttemptToActivity(att);
+          addLookedUpActivity(mapped);
+          setRecord(mapped);
+        })
+        .catch((err) => {
+          setError(err instanceof Error ? err.message : 'Unable to load payment request.');
+        })
+        .finally(() => setLoading(false));
+    }
+  }, [cached, mode, isAuthenticated, txId, addLookedUpActivity]);
+
+  if (loading) {
+    return (
+      <FocusedShell backTo="/decisions" backLabel="Decision inbox">
+        <LoadingState label="Loading payment decision..." />
+      </FocusedShell>
+    );
+  }
 
   if (!record) {
     return (
@@ -57,17 +87,33 @@ export const PaymentDecisionPage: React.FC = () => {
       ? computeDriftBps(record.quoted_amount_paise, record.requested_amount_paise)
       : null;
 
-  const handleCancel = () => {
+  const handleCancel = async () => {
     setError(null);
-    updateActivityRecord(record.tx_id, (prev) => ({
-      ...prev,
-      outcome: 'cancelled',
-      backend_state: 'CANCELLED',
-      allow_step_up_approval: false,
-      summary: 'Cancelled by you during step-up review.',
-    }));
-    setResolved('cancelled');
-    setConfirming(false);
+    setBusy(true);
+    try {
+      if (mode === 'live') {
+        if (!isAuthenticated) {
+          throw new Error('Authentication required. Sign in with your passkey before cancelling this payment.');
+        }
+        const updated = await paymentService.cancelPayment(record.tx_id);
+        updateActivityRecord(record.tx_id, () => mapPaymentAttemptToActivity(updated));
+        await refreshActivity();
+      } else {
+        updateActivityRecord(record.tx_id, (prev) => ({
+          ...prev,
+          outcome: 'cancelled',
+          backend_state: 'CANCELLED',
+          allow_step_up_approval: false,
+          summary: 'Cancelled by you during step-up review.',
+        }));
+      }
+      setResolved('cancelled');
+      setConfirming(false);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to cancel payment.');
+    } finally {
+      setBusy(false);
+    }
   };
 
   const handleConfirmApprove = async () => {
@@ -78,6 +124,9 @@ export const PaymentDecisionPage: React.FC = () => {
       if (mode === 'live') {
         if (!isAuthenticated) {
           throw new Error('Authentication required. Sign in with your passkey before approving this payment.');
+        }
+        if (!record.checkout_hash) {
+          throw new Error('Missing checkout hash from gateway; cannot bind single-use approval safely.');
         }
         // Single-use approval bound strictly to exact tx_id, checkout_hash, merchant, payee, and amount_paise.
         // Never generates approval tokens client-side.
@@ -90,6 +139,7 @@ export const PaymentDecisionPage: React.FC = () => {
           currency: record.currency,
           expires_in_seconds: 300,
         });
+        await refreshActivity();
       }
       updateActivityRecord(record.tx_id, (prev) => ({
         ...prev,
@@ -244,21 +294,16 @@ export const PaymentDecisionPage: React.FC = () => {
         {!resolved && !confirming && (
           <div className="px-space-6 py-space-6 bg-surface-container-low border-t border-outline-variant flex flex-col gap-space-4">
             <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-space-3">
-              <Button variant="dark" size="lg" className="flex-1" onClick={handleCancel}>
+              <Button variant="dark" size="lg" className="flex-1" disabled={busy} onClick={() => void handleCancel()}>
                 <Ban className="w-4 h-4" aria-hidden="true" />
-                <span>Cancel payment</span>
+                <span>{busy ? 'Cancelling...' : 'Cancel payment'}</span>
               </Button>
               {canApprove && (
-                <Button variant="warning" size="lg" className="flex-1" onClick={() => setConfirming(true)}>
+                <Button variant="warning" size="lg" className="flex-1" disabled={busy} onClick={() => setConfirming(true)}>
                   Approve this payment once
                 </Button>
               )}
             </div>
-            {mode === 'live' && (
-              <p className="font-body text-body-sm text-on-surface-variant">
-                Note: Explicit backend cancel endpoint (POST /v1/payments/{'{tx_id}'}/cancel) is not yet exposed on the gateway. Cancelling here updates your local review state only.
-              </p>
-            )}
             {canApprove && (
               <p className="font-body text-body-sm text-on-surface-variant">
                 A single-use approval applies only to this {record.merchant_name} checkout of{' '}
@@ -294,7 +339,7 @@ export const PaymentDecisionPage: React.FC = () => {
               </Button>
             </div>
             <div className="flex flex-col sm:flex-row justify-end gap-space-3">
-              <Button variant="dark" onClick={handleCancel} disabled={busy}>
+              <Button variant="dark" onClick={() => void handleCancel()} disabled={busy}>
                 Cancel payment
               </Button>
               <Button variant="warning" onClick={() => void handleConfirmApprove()} disabled={busy}>

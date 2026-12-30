@@ -26,6 +26,26 @@ type createMerchantRequestDTO struct {
 	KeyExpiresAtUnixTS *int64          `json:"key_expires_at_unix_ts,omitempty"`
 }
 
+func (s *Server) handleListConsumerMerchants(w http.ResponseWriter, r *http.Request) {
+	pg, ok := s.requireDurableDB(w)
+	if !ok {
+		return
+	}
+	sess, ok := s.requireUserSession(w, r)
+	if !ok {
+		return
+	}
+	merchants, err := pg.ListMerchantsForConsumer(r.Context(), sess.User.ID)
+	if err != nil {
+		writeError(w, http.StatusServiceUnavailable, "DATABASE_UNAVAILABLE", "failed to list trusted merchants")
+		return
+	}
+	if merchants == nil {
+		merchants = []db.ConsumerMerchantView{}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"merchants": merchants})
+}
+
 func (s *Server) handleCreateMerchant(w http.ResponseWriter, r *http.Request) {
 	pg, ok := s.requireDurableDB(w)
 	if !ok {

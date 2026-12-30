@@ -9,7 +9,16 @@ import { ApiClientError, getSessionToken, setSessionToken, setUnauthorizedHandle
 import { authService } from '../services/authService';
 import { missionService } from '../services/missionService';
 import { paymentService } from '../services/paymentService';
-import type { GatewayHealth, MissionView, RiskHealth, SessionView, UserSummary } from '../types/api';
+import { mapPaymentAttemptToActivity } from '../utils/format';
+import type {
+  ConsumerAgentView,
+  ConsumerMerchantView,
+  GatewayHealth,
+  MissionView,
+  RiskHealth,
+  SessionView,
+  UserSummary,
+} from '../types/api';
 import type { ActivityRecord, AppMode, AssistantSummary, TrustedMerchantSummary } from '../types/domain';
 
 const MODE_KEY = 'payguard_ui_mode';
@@ -43,11 +52,14 @@ export interface AppContextValue {
   upsertMission: (mission: MissionView) => void;
 
   assistants: AssistantSummary[];
+  refreshAssistants: () => Promise<void>;
   revokeAssistantLocal: (agentId: string, missionId?: string) => void;
 
   merchants: TrustedMerchantSummary[];
+  refreshMerchants: () => Promise<void>;
 
   activity: ActivityRecord[];
+  refreshActivity: () => Promise<void>;
   updateActivityRecord: (txId: string, updater: (prev: ActivityRecord) => ActivityRecord) => void;
   addLookedUpActivity: (record: ActivityRecord) => void;
 
@@ -76,6 +88,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode; initialMode?: Ap
   const [missionsError, setMissionsError] = useState<string | null>(null);
 
   const [fixtureAssistants, setFixtureAssistants] = useState<AssistantSummary[]>(FIXTURE_ASSISTANTS);
+  const [liveAgents, setLiveAgents] = useState<ConsumerAgentView[] | null>(null);
+  const [liveMerchants, setLiveMerchants] = useState<ConsumerMerchantView[]>([]);
   const [fixtureActivity, setFixtureActivity] = useState<ActivityRecord[]>(FIXTURE_ACTIVITY);
   const [liveActivityCache, setLiveActivityCache] = useState<ActivityRecord[]>([]);
   const [revokedLiveAgents, setRevokedLiveAgents] = useState<Set<string>>(new Set());
@@ -165,13 +179,52 @@ export const AppProvider: React.FC<{ children: React.ReactNode; initialMode?: Ap
     }
   }, [mode]);
 
+  const refreshActivity = useCallback(async () => {
+    if (mode !== 'live' || !getSessionToken()) {
+      return;
+    }
+    try {
+      const list = await paymentService.listPayments();
+      setLiveActivityCache(list.map(mapPaymentAttemptToActivity));
+    } catch {
+      // Keep existing cache if endpoint is unavailable (e.g. in-memory fallback gateway)
+    }
+  }, [mode]);
+
+  const refreshMerchants = useCallback(async () => {
+    if (mode !== 'live' || !getSessionToken()) {
+      return;
+    }
+    try {
+      const list = await paymentService.listMerchants();
+      setLiveMerchants(list);
+    } catch {
+      setLiveMerchants([]);
+    }
+  }, [mode]);
+
+  const refreshAssistants = useCallback(async () => {
+    if (mode !== 'live' || !getSessionToken()) {
+      return;
+    }
+    try {
+      const list = await paymentService.listAgents();
+      setLiveAgents(list);
+    } catch {
+      setLiveAgents(null);
+    }
+  }, [mode]);
+
   useEffect(() => {
     if (mode === 'live') {
       void refreshSession();
       void refreshMissions();
+      void refreshActivity();
+      void refreshMerchants();
+      void refreshAssistants();
       void refreshHealth();
     }
-  }, [mode, refreshSession, refreshMissions, refreshHealth]);
+  }, [mode, refreshSession, refreshMissions, refreshActivity, refreshMerchants, refreshAssistants, refreshHealth]);
 
   const setAuthenticatedSession = useCallback(
     (nextUser: UserSummary, nextSession: SessionView, token: string) => {
@@ -196,6 +249,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode; initialMode?: Ap
     setSession(null);
     setUser(null);
     setLiveMissions([]);
+    setLiveAgents(null);
+    setLiveMerchants([]);
     setLiveActivityCache([]);
   }, []);
 
@@ -222,7 +277,29 @@ export const AppProvider: React.FC<{ children: React.ReactNode; initialMode?: Ap
     [mode],
   );
 
-  const derivedLiveAssistants = useMemo<AssistantSummary[]>(() => {
+  const mappedLiveAssistants = useMemo<AssistantSummary[]>(() => {
+    if (liveAgents !== null) {
+      return liveAgents.map((a) => ({
+        agent_id: a.agent_id,
+        display_name: a.display_name || a.agent_id,
+        registration_status: a.registration_status === 'REGISTERED' ? 'REGISTERED' : 'UNREGISTERED',
+        authority_status: revokedLiveAgents.has(a.agent_id)
+          ? 'REVOKED'
+          : a.authority_status === 'ACTIVE'
+            ? 'ACTIVE'
+            : a.authority_status === 'REVOKED'
+              ? 'REVOKED'
+              : 'NONE',
+        associated_mission_ids: a.associated_mission_ids ?? [],
+        associated_mission_names: a.associated_mission_names ?? [],
+        last_activity_iso: a.last_activity_at,
+        last_activity_summary:
+          a.capability_grants?.length > 0
+            ? `${a.capability_grants.filter((g) => !g.revoked).length} active grant(s) · ${a.capability_grants.length} total`
+            : 'No payment capability granted for your Missions',
+        is_fixture: false,
+      }));
+    }
     const byId = new Map<string, AssistantSummary>();
     for (const m of liveMissions) {
       const existing = byId.get(m.agent_id);
@@ -247,9 +324,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode; initialMode?: Ap
       }
     }
     return Array.from(byId.values());
-  }, [liveMissions, revokedLiveAgents]);
+  }, [liveAgents, liveMissions, revokedLiveAgents]);
 
-  const assistants = mode === 'live' ? derivedLiveAssistants : fixtureAssistants;
+  const assistants = mode === 'live' ? mappedLiveAssistants : fixtureAssistants;
 
   const revokeAssistantLocal = useCallback(
     (agentId: string, missionId?: string) => {
@@ -274,8 +351,29 @@ export const AppProvider: React.FC<{ children: React.ReactNode; initialMode?: Ap
     [mode],
   );
 
-  // Consumer GET /v1/merchants is not exposed yet; live mode shows honest empty list instead of fake merchants.
-  const merchants = mode === 'live' ? [] : FIXTURE_MERCHANTS;
+  const mappedLiveMerchants = useMemo<TrustedMerchantSummary[]>(() => {
+    return liveMerchants.map((m) => ({
+      merchant_id: m.merchant_id,
+      display_name: m.display_name || m.merchant_id,
+      canonical_domain: m.canonical_domain,
+      allowed_subdomains: m.allowed_subdomains ?? [],
+      registered_payee_id: m.registered_payee_id,
+      verification_status:
+        m.status === 'REVOKED'
+          ? 'REVOKED'
+          : m.verification_status === 'VERIFIED'
+            ? 'VERIFIED'
+            : m.verification_status === 'FLAGGED_LOOKALIKE'
+              ? 'UNTRUSTED'
+              : 'PENDING',
+      associated_mission_ids: m.associated_mission_ids ?? [],
+      associated_mission_names: m.associated_mission_names ?? [],
+      last_tx_iso: m.last_tx_at,
+      is_fixture: false,
+    }));
+  }, [liveMerchants]);
+
+  const merchants = mode === 'live' ? mappedLiveMerchants : FIXTURE_MERCHANTS;
   const activity = mode === 'live' ? liveActivityCache : fixtureActivity;
 
   const updateActivityRecord = useCallback(
@@ -323,9 +421,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode; initialMode?: Ap
     refreshMissions,
     upsertMission,
     assistants,
+    refreshAssistants,
     revokeAssistantLocal,
     merchants,
+    refreshMerchants,
     activity,
+    refreshActivity,
     updateActivityRecord,
     addLookedUpActivity,
     pendingDecisions,

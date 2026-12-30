@@ -211,7 +211,8 @@ func (s *Server) Handler() http.Handler {
 func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("GET /healthz", s.handleHealthz)
 
-	// Agent registration, Ed25519 key lifecycle (admin-only), and capability grants (admin or mission owner).
+	// Agent registration, Ed25519 key lifecycle (admin-only), consumer listing, and capability grants (admin or mission owner).
+	s.mux.HandleFunc("GET /v1/agents", s.handleListConsumerAgents)
 	s.mux.HandleFunc("POST /v1/agents/register", s.handleRegisterAgent)
 	s.mux.HandleFunc("POST /v1/agents/{agent_id}/keys", s.handleAddAgentKey)
 	s.mux.HandleFunc("POST /v1/agents/{agent_id}/keys/rotate", s.handleRotateAgentKey)
@@ -219,7 +220,8 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("POST /v1/agents/{agent_id}/capabilities/grant", s.handleGrantCapability)
 	s.mux.HandleFunc("POST /v1/agents/{agent_id}/capabilities/revoke", s.handleRevokeCapability)
 
-	// Trusted merchant & key registry (admin-only).
+	// Trusted merchant & key registry (consumer read-only list; mutations and key details admin-only).
+	s.mux.HandleFunc("GET /v1/merchants", s.handleListConsumerMerchants)
 	s.mux.HandleFunc("POST /v1/merchants", s.handleCreateMerchant)
 	s.mux.HandleFunc("GET /v1/merchants/{merchant_id}", s.handleGetMerchant)
 	s.mux.HandleFunc("POST /v1/merchants/{merchant_id}/keys", s.handleAddMerchantKey)
@@ -237,10 +239,12 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("POST /v1/missions/{mission_id}/revoke", s.handleRevokeMission)
 	s.mux.HandleFunc("POST /v1/missions/{mission_id}/approvals", s.handleCreateTxApproval)
 
-	// Payment authorization, dispatch, capture, inspection, and reconciliation.
+	// Payment authorization, dispatch, capture, listing, cancellation, inspection, and reconciliation.
+	s.mux.HandleFunc("GET /v1/payments", s.handleListPayments)
 	s.mux.HandleFunc("POST /v1/payments/authorize", s.handleAuthorizePayment)
 	s.mux.HandleFunc("POST /v1/payments/{tx_id}/dispatch", s.handleDispatchPayment)
 	s.mux.HandleFunc("POST /v1/payments/{tx_id}/capture", s.handleCapturePayment)
+	s.mux.HandleFunc("POST /v1/payments/{tx_id}/cancel", s.handleCancelPayment)
 	s.mux.HandleFunc("GET /v1/payments/{tx_id}", s.handleGetPaymentAttempt)
 	s.mux.HandleFunc("POST /v1/payments/{tx_id}/reconcile", s.handleReconcilePayment)
 
@@ -639,6 +643,26 @@ type registerAgentRequestDTO struct {
 	Ed25519PublicKey      string          `json:"ed25519_public_key,omitempty"`
 	Ed25519KeyID          string          `json:"ed25519_key_id,omitempty"`
 	RequireEd25519        *bool           `json:"require_ed25519,omitempty"`
+}
+
+func (s *Server) handleListConsumerAgents(w http.ResponseWriter, r *http.Request) {
+	pg, ok := s.requireDurableDB(w)
+	if !ok {
+		return
+	}
+	sess, ok := s.requireUserSession(w, r)
+	if !ok {
+		return
+	}
+	agents, err := pg.ListAgentsForConsumer(r.Context(), sess.User.ID, s.nowFn())
+	if err != nil {
+		writeError(w, http.StatusServiceUnavailable, "DATABASE_UNAVAILABLE", "failed to list registered agents")
+		return
+	}
+	if agents == nil {
+		agents = []db.ConsumerAgentView{}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"agents": agents})
 }
 
 func (s *Server) handleRegisterAgent(w http.ResponseWriter, r *http.Request) {
