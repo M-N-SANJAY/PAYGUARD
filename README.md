@@ -120,6 +120,18 @@ powershell -ExecutionPolicy Bypass -File scripts/package_source.ps1
 powershell -ExecutionPolicy Bypass -File scripts/test_packaged_release.ps1
 ```
 
+## Consumer WebAuthn Initial Account Provisioning (Local Development)
+
+Fresh PAYGUARD instances intentionally ship with **zero** pre-provisioned consumer accounts or passkeys. `PAYGUARD_ADMIN_TOKEN` is strictly reserved for administrative gateway operations and is never accepted as consumer authentication.
+
+1. Start PostgreSQL (optional for in-memory dev) and the Go gateway (`payguard-gateway`), which defaults to `PAYGUARD_WEBAUTHN_RP_ID=localhost`, `PAYGUARD_WEBAUTHN_RP_ORIGINS=http://localhost:5173,http://127.0.0.1:5173`, and (in `development` mode when `PAYGUARD_CORS_ALLOWED_ORIGINS` is unset) the explicit CORS allowlist `http://localhost:5173`, `http://127.0.0.1:5173`, and `http://localhost:4173`. Set `PAYGUARD_CORS_ALLOWED_ORIGINS` to override (required explicitly in `production`; wildcards are rejected).
+2. Start the frontend (`cd web && npm run dev`) and open **`http://localhost:5173/settings`** (or **`http://localhost:5173/auth?mode=setup`**).
+   - **Origin note:** Always use `http://localhost:5173`, not `http://127.0.0.1:5173`, because WebAuthn rejects `rp.id="localhost"` on IP-literal origins.
+3. Switch **Data source mode** to **Live gateway**. When zero passkeys exist (`GET /v1/auth/enrollment/status` reports `initialized: false`), Settings shows **Set up initial account**.
+4. Enter a username and display name, then click **Create initial account & passkey**. The gateway verifies the WebAuthn attestation, stores only the public COSE credential and SHA-256 session token hash, and issues a short-lived cookie-less Bearer session (stored in `sessionStorage`, never `localStorage`).
+5. **Post-bootstrap lock:** Once the first passkey is registered, unauthenticated calls to `POST /v1/auth/webauthn/register/begin` and `/finish` fail closed with `403 REGISTRATION_CLOSED` for both new and existing usernames. Revoking passkeys does not reopen public registration.
+6. **Adding additional passkeys:** Sign in with an existing passkey, open **Settings → WebAuthn passkeys**, and click **Add passkey** (authenticated via your active consumer Bearer session and strictly bound to your own account).
+
 ## Size Distinctions (Measured on Windows amd64)
 
 | Category | Size | Notes |

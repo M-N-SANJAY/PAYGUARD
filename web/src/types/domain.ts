@@ -94,11 +94,16 @@ export interface TrustedMerchantSummary {
   is_fixture: boolean;
 }
 
+export type EvidenceExportScope = 'selected' | 'filtered' | 'custom_range';
+
 export interface EvidenceExportRequest {
-  from_date: string;
-  to_date: string;
-  timezone: string;
-  filters: {
+  scope: EvidenceExportScope;
+  permit_id?: string;
+  tx_id?: string;
+  tx_ids?: string[];
+  from_date?: string;
+  to_date?: string;
+  filters?: {
     search?: string;
     merchant?: string;
     assistant?: string;
@@ -108,7 +113,13 @@ export interface EvidenceExportRequest {
 
 export interface EvidenceExportManifestSummary {
   filename: string;
+  format: 'json' | 'ndjson';
+  content_type: string;
+  schema_version: string;
   size_bytes: number;
-  record_count?: number;
+  record_count: number;
+  completeness: 'COMPLETE' | 'PARTIAL' | 'PENDING';
+  missing_categories: string[];
+  signing_status: 'HASH_ONLY' | 'ED25519_SIGNED';
   generated_at?: string;
 }

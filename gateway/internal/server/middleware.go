@@ -3,10 +3,13 @@ package server
 import (
 	"net"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/payguard/gateway/internal/crypto"
 )
 
 // SecurityConfig configures API boundary hardening middleware.
@@ -85,12 +88,61 @@ func clientIPKey(r *http.Request) string {
 	return r.RemoteAddr
 }
 
+// DefaultDevAllowedOrigins returns the explicit local development and preview frontend origins.
+// Arbitrary localhost ports and wildcards are never permitted.
+func DefaultDevAllowedOrigins() []string {
+	return []string{
+		"http://localhost:5173",
+		"http://127.0.0.1:5173",
+		"http://localhost:4173",
+	}
+}
+
+// ValidateOrigin strictly validates and canonicalizes a complete origin (scheme://host[:port]).
+// Wildcards, credentials, paths, query strings, and fragments are rejected.
+func ValidateOrigin(raw string) (string, bool) {
+	o := strings.TrimSpace(raw)
+	if o == "" || strings.Contains(o, "*") {
+		return "", false
+	}
+	u, err := url.Parse(o)
+	if err != nil || u.User != nil || u.Host == "" || u.Path != "" || u.RawPath != "" || u.RawQuery != "" || u.Fragment != "" {
+		return "", false
+	}
+	scheme := strings.ToLower(u.Scheme)
+	if scheme != "http" && scheme != "https" {
+		return "", false
+	}
+	hostname := strings.ToLower(u.Hostname())
+	if hostname == "" {
+		return "", false
+	}
+	if strings.Contains(o, "?") || strings.Contains(o, "#") {
+		return "", false
+	}
+	port := u.Port()
+	if port != "" {
+		if p, err := strconv.Atoi(port); err != nil || p < 1 || p > 65535 {
+			return "", false
+		}
+		return scheme + "://" + net.JoinHostPort(hostname, port), true
+	}
+	if strings.Contains(hostname, ":") {
+		return scheme + "://[" + hostname + "]", true
+	}
+	return scheme + "://" + hostname, true
+}
+
 func (s *Server) wrapMiddleware(next http.Handler) http.Handler {
-	allowedOrigins := make(map[string]struct{}, len(s.secCfg.AllowedOrigins))
-	for _, o := range s.secCfg.AllowedOrigins {
+	rawAllowedOrigins := s.secCfg.AllowedOrigins
+	if len(rawAllowedOrigins) == 0 && (s.km == nil || s.km.Mode != crypto.ModeProduction) {
+		rawAllowedOrigins = DefaultDevAllowedOrigins()
+	}
+	allowedOrigins := make(map[string]struct{}, len(rawAllowedOrigins))
+	for _, o := range rawAllowedOrigins {
 		o = strings.TrimRight(strings.TrimSpace(o), "/")
-		if o != "" {
-			allowedOrigins[strings.ToLower(o)] = struct{}{}
+		if norm, ok := ValidateOrigin(o); ok {
+			allowedOrigins[norm] = struct{}{}
 		}
 	}
 
@@ -136,19 +188,27 @@ func (s *Server) wrapMiddleware(next http.Handler) http.Handler {
 			}
 		}
 
-		// 3. Explicit CORS allowlist & Origin validation (never wildcard, never credentials/cookies).
-		origin := strings.TrimRight(strings.TrimSpace(r.Header.Get("Origin")), "/")
-		if origin != "" {
+		// 3. Explicit CORS allowlist & complete-origin validation (never wildcard, never credentials/cookies).
+		rawOrigin := strings.TrimSpace(r.Header.Get("Origin"))
+		if rawOrigin != "" {
 			h.Add("Vary", "Origin")
-			if _, ok := allowedOrigins[strings.ToLower(origin)]; !ok {
+			normOrigin, valid := ValidateOrigin(rawOrigin)
+			if !valid {
 				writeError(w, http.StatusForbidden, "ORIGIN_NOT_ALLOWED", "request Origin is not in CORS allowlist")
 				return
 			}
-			h.Set("Access-Control-Allow-Origin", origin)
+			if _, ok := allowedOrigins[normOrigin]; !ok {
+				writeError(w, http.StatusForbidden, "ORIGIN_NOT_ALLOWED", "request Origin is not in CORS allowlist")
+				return
+			}
+			h.Set("Access-Control-Allow-Origin", normOrigin)
 			h.Set("Access-Control-Allow-Headers", "Authorization, Content-Type, X-Payguard-Agent-Id, X-Payguard-Key-Id, X-Payguard-Timestamp, X-Payguard-Nonce, X-Payguard-Signature")
+			h.Set("Access-Control-Expose-Headers", "Content-Disposition, X-Payguard-Evidence-Schema, X-Payguard-Export-Format, X-Payguard-Record-Count, X-Payguard-Completeness-Summary, X-Payguard-Missing-Categories, X-Payguard-Signing-Status, X-Payguard-Export-Timestamp")
 			h.Set("Access-Control-Allow-Methods", "GET, POST, PATCH, OPTIONS")
 			h.Set("Access-Control-Max-Age", "300")
 			if r.Method == http.MethodOptions {
+				h.Add("Vary", "Access-Control-Request-Method")
+				h.Add("Vary", "Access-Control-Request-Headers")
 				w.WriteHeader(http.StatusNoContent)
 				return
 			}

@@ -13,6 +13,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/go-webauthn/webauthn/protocol"
@@ -175,13 +176,21 @@ type FinishResult struct {
 	SessionToken string           `json:"session_token"`
 }
 
+// EnrollmentStatus reports whether initial owner account enrollment is still open.
+type EnrollmentStatus struct {
+	Initialized      bool   `json:"initialized"`
+	RegistrationOpen bool   `json:"registration_open"`
+	RPID             string `json:"rp_id"`
+}
+
 // Service implements WebAuthn/passkey registration, authentication, and cookie-less bearer sessions.
 type Service struct {
-	cfg     Config
-	backend auth.Backend
-	km      *crypto.KeyManager
-	wa      *gowebauthn.WebAuthn
-	nowFn   func() time.Time
+	cfg         Config
+	backend     auth.Backend
+	km          *crypto.KeyManager
+	wa          *gowebauthn.WebAuthn
+	bootstrapMu sync.Mutex
+	nowFn       func() time.Time
 }
 
 // NewService constructs and validates a WebAuthn service.
@@ -347,22 +356,20 @@ func (s *Service) decryptAndVerifyChallenge(rec *auth.WebAuthnChallengeRecord) (
 	return sessionData, nil
 }
 
-// BeginRegistration starts a passkey registration ceremony and persists the encrypted challenge.
-func (s *Service) BeginRegistration(ctx context.Context, username, displayName string) (*BeginResult, error) {
-	username = strings.TrimSpace(username)
-	displayName = strings.TrimSpace(displayName)
-	if !validUsernameRe.MatchString(username) {
-		return nil, ErrInvalidUsername
-	}
-	if displayName == "" || len(displayName) > 128 {
-		return nil, ErrInvalidDisplayName
-	}
-
-	now := s.nowFn().UTC()
-	user, err := s.backend.CreateOrGetUserForRegistration(ctx, username, displayName, now)
+// GetEnrollmentStatus returns safe, non-PII enrollment status for onboarding UI.
+func (s *Service) GetEnrollmentStatus(ctx context.Context) (EnrollmentStatus, error) {
+	count, err := s.backend.CountWebAuthnCredentials(ctx)
 	if err != nil {
-		return nil, err
+		return EnrollmentStatus{}, err
 	}
+	return EnrollmentStatus{
+		Initialized:      count > 0,
+		RegistrationOpen: count == 0,
+		RPID:             s.cfg.RPID,
+	}, nil
+}
+
+func (s *Service) startRegistrationForUser(ctx context.Context, user *auth.UserRecord, now time.Time) (*BeginResult, error) {
 	if user.Status != "ACTIVE" {
 		return nil, auth.ErrForbidden
 	}
@@ -397,49 +404,63 @@ func (s *Service) BeginRegistration(ctx context.Context, username, displayName s
 	}, nil
 }
 
-// FinishRegistration atomically consumes the single-use challenge, verifies attestation,
-// persists the public credential, and issues a short-lived opaque bearer session (hash stored only).
-func (s *Service) FinishRegistration(ctx context.Context, challengeID string, rawCredentialJSON []byte) (*FinishResult, error) {
-	challengeID = strings.TrimSpace(challengeID)
-	if challengeID == "" {
-		return nil, ErrInvalidChallengeID
+// BeginRegistration starts the initial unauthenticated first-user passkey registration ceremony.
+// Once any passkey credential exists in the backend, public registration fails closed with ErrRegistrationClosed.
+func (s *Service) BeginRegistration(ctx context.Context, username, displayName string) (*BeginResult, error) {
+	username = strings.TrimSpace(username)
+	displayName = strings.TrimSpace(displayName)
+	if !validUsernameRe.MatchString(username) {
+		return nil, ErrInvalidUsername
 	}
-	now := s.nowFn().UTC()
+	if displayName == "" || len(displayName) > 128 {
+		return nil, ErrInvalidDisplayName
+	}
 
-	// Consume challenge FIRST so replays are rejected even if verification fails.
-	chal, err := s.backend.ConsumeWebAuthnChallenge(ctx, challengeID, "REGISTRATION", now)
+	count, err := s.backend.CountWebAuthnCredentials(ctx)
 	if err != nil {
 		return nil, err
 	}
-	sessionData, err := s.decryptAndVerifyChallenge(chal)
+	if count > 0 {
+		return nil, auth.ErrRegistrationClosed
+	}
+
+	now := s.nowFn().UTC()
+	user, err := s.backend.CreateOrGetUserForRegistration(ctx, username, displayName, now)
 	if err != nil {
 		return nil, err
 	}
-	user, err := s.backend.GetUserByID(ctx, chal.UserID)
+	return s.startRegistrationForUser(ctx, user, now)
+}
+
+// BeginAuthenticatedRegistration starts registration of an additional passkey strictly for the signed-in user.
+func (s *Service) BeginAuthenticatedRegistration(ctx context.Context, userID string) (*BeginResult, error) {
+	now := s.nowFn().UTC()
+	user, err := s.backend.GetUserByID(ctx, strings.TrimSpace(userID))
 	if err != nil {
 		return nil, err
 	}
-	if user.Status != "ACTIVE" {
-		return nil, auth.ErrForbidden
-	}
+	return s.startRegistrationForUser(ctx, user, now)
+}
+
+func (s *Service) verifyRegistrationCredential(ctx context.Context, user *auth.UserRecord, sessionData gowebauthn.SessionData, rawCredentialJSON []byte, now time.Time) (auth.WebAuthnCredentialRecord, error) {
 	activeCreds, err := s.backend.ListActiveWebAuthnCredentials(ctx, user.ID)
 	if err != nil {
-		return nil, err
+		return auth.WebAuthnCredentialRecord{}, err
 	}
 	waUser := toWebAuthnUser(*user, activeCreds)
 
 	parsedResp, err := protocol.ParseCredentialCreationResponseBytes(rawCredentialJSON)
 	if err != nil {
-		return nil, err
+		return auth.WebAuthnCredentialRecord{}, err
 	}
 	cred, err := s.wa.CreateCredential(waUser, sessionData, parsedResp)
 	if err != nil {
-		return nil, err
+		return auth.WebAuthnCredentialRecord{}, err
 	}
 
 	credUUID, err := newUUIDv4()
 	if err != nil {
-		return nil, err
+		return auth.WebAuthnCredentialRecord{}, err
 	}
 	attType := strings.TrimSpace(cred.AttestationType)
 	if attType == "" {
@@ -454,7 +475,7 @@ func (s *Service) FinishRegistration(ctx context.Context, challengeID string, ra
 		aaguid = append([]byte(nil), cred.Authenticator.AAGUID...)
 	}
 
-	credRec := auth.WebAuthnCredentialRecord{
+	return auth.WebAuthnCredentialRecord{
 		ID:              credUUID,
 		UserID:          user.ID,
 		CredentialID:    append([]byte(nil), cred.ID...),
@@ -468,11 +489,55 @@ func (s *Service) FinishRegistration(ctx context.Context, challengeID string, ra
 		UserVerified:    cred.Flags.UserVerified,
 		Status:          "ACTIVE",
 		CreatedAt:       now,
+	}, nil
+}
+
+// FinishRegistration atomically consumes the single-use challenge, verifies attestation,
+// enforces first-user bootstrap exclusivity, persists the public credential, and issues a
+// short-lived opaque bearer session (hash stored only).
+func (s *Service) FinishRegistration(ctx context.Context, challengeID string, rawCredentialJSON []byte) (*FinishResult, error) {
+	challengeID = strings.TrimSpace(challengeID)
+	if challengeID == "" {
+		return nil, ErrInvalidChallengeID
 	}
-	if err := s.backend.CreateWebAuthnCredential(ctx, credRec); err != nil {
+	now := s.nowFn().UTC()
+
+	// Consume challenge FIRST so replays are rejected even if registration is closed or verification fails.
+	chal, err := s.backend.ConsumeWebAuthnChallenge(ctx, challengeID, "REGISTRATION", now)
+	if err != nil {
+		return nil, err
+	}
+	count, err := s.backend.CountWebAuthnCredentials(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if count > 0 {
+		return nil, auth.ErrRegistrationClosed
+	}
+	sessionData, err := s.decryptAndVerifyChallenge(chal)
+	if err != nil {
+		return nil, err
+	}
+	user, err := s.backend.GetUserByID(ctx, chal.UserID)
+	if err != nil {
+		return nil, err
+	}
+	if user.Status != "ACTIVE" {
+		return nil, auth.ErrForbidden
+	}
+	credRec, err := s.verifyRegistrationCredential(ctx, user, sessionData, rawCredentialJSON, now)
+	if err != nil {
 		return nil, err
 	}
 
+	s.bootstrapMu.Lock()
+	err = s.backend.CreateBootstrapWebAuthnCredential(ctx, credRec)
+	s.bootstrapMu.Unlock()
+	if err != nil {
+		return nil, err
+	}
+
+	credUUID := credRec.ID
 	sessionID, err := newUUIDv4()
 	if err != nil {
 		return nil, err
@@ -499,6 +564,47 @@ func (s *Service) FinishRegistration(ctx context.Context, challengeID string, ra
 		CredentialID: credUUID,
 		Session:      *sessView,
 		SessionToken: rawToken,
+	}, nil
+}
+
+// FinishAuthenticatedRegistration registers an additional passkey bound strictly to the authenticated user.
+func (s *Service) FinishAuthenticatedRegistration(ctx context.Context, userID, challengeID string, rawCredentialJSON []byte) (*FinishResult, error) {
+	challengeID = strings.TrimSpace(challengeID)
+	if challengeID == "" {
+		return nil, ErrInvalidChallengeID
+	}
+	now := s.nowFn().UTC()
+
+	// Consume challenge FIRST so replays are rejected even if ownership or verification fails.
+	chal, err := s.backend.ConsumeWebAuthnChallenge(ctx, challengeID, "REGISTRATION", now)
+	if err != nil {
+		return nil, err
+	}
+	if chal.UserID != strings.TrimSpace(userID) {
+		return nil, auth.ErrForbidden
+	}
+	sessionData, err := s.decryptAndVerifyChallenge(chal)
+	if err != nil {
+		return nil, err
+	}
+	user, err := s.backend.GetUserByID(ctx, chal.UserID)
+	if err != nil {
+		return nil, err
+	}
+	if user.Status != "ACTIVE" {
+		return nil, auth.ErrForbidden
+	}
+	credRec, err := s.verifyRegistrationCredential(ctx, user, sessionData, rawCredentialJSON, now)
+	if err != nil {
+		return nil, err
+	}
+	if err := s.backend.CreateWebAuthnCredential(ctx, credRec); err != nil {
+		return nil, err
+	}
+
+	return &FinishResult{
+		User:         *user,
+		CredentialID: credRec.ID,
 	}, nil
 }
 

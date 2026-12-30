@@ -13,7 +13,9 @@ pub mod canonical;
 pub mod crypto;
 pub mod domain;
 pub mod engine;
+pub mod evidence;
 pub mod fixtures;
+pub mod jcs;
 pub mod merchant;
 pub mod money;
 pub mod payment_lifecycle;
@@ -58,6 +60,26 @@ pub use engine::{
     trusted_system_unix_ts, AuthoritativeApprovalSnapshot, AuthoritativeEvalInput,
     AuthoritativeEvalOutput, AuthoritativeMerchantSnapshot, AuthoritativeMissionSnapshot,
     AuthorizationEngine,
+};
+pub use evidence::{
+    build_ap2_artifacts, build_evidence_snapshot, extract_sd_jwt_disclosures,
+    extract_trust_anchors, verify_vpeb_json, verify_vpeb_ndjson, Ap2ArtifactEvidence,
+    Ap2BindingsEvidence, Ap2EvidenceSection, Ap2MandateVcts, Ap2TrustAnchor, CheckDetail,
+    CheckStatus, CompletenessStatus, EvidenceSnapshot, EvidenceSnapshotInput, ExternalRiskSummary,
+    KeyReferenceEvidence, MerchantSnapshotEvidence, MissionSnapshotEvidence,
+    PermitEvidenceSummary, PolicyEvaluationSection, PriceEvidenceSection, RuleDecisionEffect,
+    RuleEvalResult, RuleEvaluationRecord, RuleTrace, SigningStatus, SnapshotMerchantRestrictions,
+    SnapshotVelocityPolicy, UserDecisionEvidence, VpebVerificationReport, AP2_SPEC_COMMIT,
+    AP2_SPEC_VERSION, GENESIS_EVENT_HASH_HEX, POLICY_RULESET_VERSION,
+    RULE_10_VELOCITY_AND_RISK, RULE_1_AGENT_AUTHENTICATION, RULE_2_MISSION_VALIDITY,
+    RULE_3_PRICE_BREAKDOWN_AND_DRIFT, RULE_4_MERCHANT_AND_PAYEE_VERIFICATION,
+    RULE_5_QUANTITY_AND_BUDGET, RULE_6_IDEMPOTENCY_PROTECTION, RULE_7_APPROVAL_BINDING,
+    RULE_8_PROMPT_INJECTION_RESISTANCE, RULE_9_AP2_CRYPTOGRAPHIC_VERIFICATION,
+    VPEB_SCHEMA_VERSION,
+};
+pub use jcs::{
+    rfc8785_canonical_bytes, rfc8785_canonicalize_value, rfc8785_sha256_hex,
+    rfc8785_value_sha256_hex, JcsError,
 };
 pub use merchant::{
     canonicalize_domain, DomainError, MerchantHistoryRegistry, MerchantRecord, MerchantRegistry,

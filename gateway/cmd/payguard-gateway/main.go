@@ -24,6 +24,7 @@ import (
 	"github.com/payguard/gateway/internal/auth"
 	"github.com/payguard/gateway/internal/crypto"
 	"github.com/payguard/gateway/internal/db"
+	"github.com/payguard/gateway/internal/evidence"
 	"github.com/payguard/gateway/internal/logging"
 	"github.com/payguard/gateway/internal/provider"
 	"github.com/payguard/gateway/internal/recovery"
@@ -412,6 +413,63 @@ func run(logger *log.Logger) error {
 		}
 	}
 
+	var evidenceSigner *evidence.EvidenceSigner
+	if spec := strings.TrimSpace(os.Getenv("PAYGUARD_EVIDENCE_SIGNING_KEY")); spec != "" {
+		evidenceSigner, err = evidence.ParseEvidenceSigner(spec)
+		if err != nil {
+			return fmt.Errorf("invalid PAYGUARD_EVIDENCE_SIGNING_KEY: %w", err)
+		}
+		logger.Printf("VPEB evidence signing enabled: key_id=%s algorithm=Ed25519", evidenceSigner.KeyID())
+	} else {
+		logger.Printf("PAYGUARD_EVIDENCE_SIGNING_KEY unset; VPEB bundles will be emitted as HASH_ONLY (unsigned)")
+	}
+
+	var evidenceJournal *evidence.FileJournalStore
+	if jPath := strings.TrimSpace(os.Getenv("PAYGUARD_EVIDENCE_JOURNAL_PATH")); jPath != "" {
+		evidenceJournal, err = evidence.OpenFileJournalStore(jPath)
+		if err != nil {
+			return fmt.Errorf("failed to open VPEB evidence journal %q: %w", jPath, err)
+		}
+		logger.Printf("VPEB file evidence journal ready: path=%s", evidenceJournal.Path())
+	}
+
+	// Avoid typed-nil *db.PostgresRepository inside server.EvidenceStore interface.
+	var evidenceStore server.EvidenceStore
+	if pgRepo != nil {
+		evidenceStore = pgRepo
+		checkCtx, checkCancel := context.WithTimeout(context.Background(), 5*time.Second)
+		evErr := pgRepo.CheckEvidenceStoreReady(checkCtx)
+		checkCancel()
+		switch {
+		case evErr == nil:
+			logger.Printf("evidence persistence ready: postgres=connected vpeb_repository=postgresql evidence_store_status=ready")
+		case errors.Is(evErr, db.ErrEvidenceSchemaMissing):
+			logger.Printf("WARNING: postgres=connected vpeb_repository=postgresql evidence_store_status=schema_missing (apply migration 0006_vpeb_evidence via scripts/db-migrate.ps1 -Action up)")
+		default:
+			logger.Printf("WARNING: postgres=connected vpeb_repository=postgresql evidence_store_status=unavailable err=%v", evErr)
+		}
+	} else if evidenceJournal != nil {
+		logger.Printf("evidence persistence ready: postgres=not_configured vpeb_repository=file_journal evidence_store_status=ready")
+	} else {
+		logger.Printf("WARNING: postgres=not_configured vpeb_repository=none evidence_store_status=unconfigured (set PAYGUARD_DATABASE_URL to a migrated PostgreSQL database to enable durable VPEB evidence export)")
+	}
+
+	corsOrigins := splitCSV("PAYGUARD_CORS_ALLOWED_ORIGINS")
+	if len(corsOrigins) == 0 && km.Mode != crypto.ModeProduction {
+		corsOrigins = server.DefaultDevAllowedOrigins()
+		logger.Printf("PAYGUARD_CORS_ALLOWED_ORIGINS unset in %s mode; defaulting to explicit local origins: %s", km.Mode, strings.Join(corsOrigins, ", "))
+	} else {
+		validated := make([]string, 0, len(corsOrigins))
+		for _, o := range corsOrigins {
+			norm, ok := server.ValidateOrigin(strings.TrimRight(o, "/"))
+			if !ok {
+				return fmt.Errorf("invalid PAYGUARD_CORS_ALLOWED_ORIGINS entry %q: must be a complete http(s) origin without wildcards or paths", o)
+			}
+			validated = append(validated, norm)
+		}
+		corsOrigins = validated
+	}
+
 	srv, err := server.NewWithOptions(backend, workerClient, logger, server.Options{
 		KeyManager:      km,
 		WebAuthn:        waSvc,
@@ -421,8 +479,11 @@ func run(logger *log.Logger) error {
 		ArenaExecutor:   &arena.ExecutorAdapter{Root: *workspaceRoot},
 		AnchorService:   anchorSvc,
 		AuditVerifier:   auditVerifier,
+		EvidenceStore:   evidenceStore,
+		EvidenceSigner:  evidenceSigner,
+		EvidenceJournal: evidenceJournal,
 		Security: server.SecurityConfig{
-			AllowedOrigins: splitCSV("PAYGUARD_CORS_ALLOWED_ORIGINS"),
+			AllowedOrigins: corsOrigins,
 			AllowedHosts:   splitCSV("PAYGUARD_ALLOWED_HOSTS"),
 			RateLimitRPS:   rps,
 			RateLimitBurst: burst,

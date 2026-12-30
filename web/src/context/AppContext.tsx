@@ -121,11 +121,19 @@ export const AppProvider: React.FC<{ children: React.ReactNode; initialMode?: Ap
   const refreshSession = useCallback(async () => {
     if (!getSessionToken()) {
       setSession(null);
+      setUser(null);
       return;
     }
     try {
       const s = await authService.getSession();
       setSession(s);
+      if (s.username) {
+        setUser({
+          id: s.user_id,
+          username: s.username,
+          display_name: s.display_name || s.username,
+        });
+      }
     } catch (err) {
       if (err instanceof ApiClientError && err.kind === 'UNAUTHORIZED') {
         setSession(null);

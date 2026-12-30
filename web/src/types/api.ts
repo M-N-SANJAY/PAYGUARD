@@ -148,10 +148,18 @@ export interface UserSummary {
 export interface SessionView {
   session_id: string;
   user_id: string;
+  username: string;
+  display_name: string;
   auth_method: string;
   created_at: string;
   expires_at: string;
   revoked_at?: string;
+}
+
+export interface EnrollmentStatusResponse {
+  initialized: boolean;
+  registration_open: boolean;
+  rp_id: string;
 }
 
 export interface WebAuthnCredentialRecord {
@@ -178,9 +186,18 @@ export interface WebAuthnFinishResponse {
   auth_scheme: 'Bearer' | string;
 }
 
+export interface WebAuthnAddPasskeyResponse {
+  user: UserSummary;
+  credential_id: string;
+  session: SessionView;
+  auth_scheme: 'Bearer' | string;
+}
+
 export interface GatewayHealth {
   gateway_status: string;
   database_status?: string;
+  evidence_store_status?: string;
+  evidence_store_backend?: string;
   worker_status?: string;
   risk_status?: string;
   risk?: RiskHealth;

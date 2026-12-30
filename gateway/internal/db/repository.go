@@ -747,6 +747,49 @@ func (r *PostgresRepository) ConsumeWebAuthnChallenge(ctx context.Context, chall
 	return nil, auth.ErrChallengeNotFound
 }
 
+func (r *PostgresRepository) CountWebAuthnCredentials(ctx context.Context) (int, error) {
+	var count int
+	if err := r.pool.QueryRow(ctx, `SELECT COUNT(*) FROM webauthn_credentials`).Scan(&count); err != nil {
+		return 0, err
+	}
+	return count, nil
+}
+
+func (r *PostgresRepository) CreateBootstrapWebAuthnCredential(ctx context.Context, rec auth.WebAuthnCredentialRecord) error {
+	tx, err := r.pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	// Serialize first-user enrollment across gateway instances.
+	const bootstrapLockID int64 = 5784694923415736148
+	if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock($1)`, bootstrapLockID); err != nil {
+		return err
+	}
+	var count int
+	if err := tx.QueryRow(ctx, `SELECT COUNT(*) FROM webauthn_credentials`).Scan(&count); err != nil {
+		return err
+	}
+	if count > 0 {
+		return auth.ErrRegistrationClosed
+	}
+	_, err = tx.Exec(ctx, `
+		INSERT INTO webauthn_credentials (
+			id, user_id, credential_id, public_key_cose, attestation_type, aaguid,
+			sign_count, transports, backup_eligible, backup_state, user_verified, status, created_at
+		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, 'ACTIVE', $12)
+	`, rec.ID, rec.UserID, rec.CredentialID, rec.PublicKeyCOSE, rec.AttestationType, rec.AAGUID,
+		int64(rec.SignCount), rec.Transports, rec.BackupEligible, rec.BackupState, rec.UserVerified, rec.CreatedAt.UTC())
+	if err != nil {
+		if isUniqueViolation(err) {
+			return auth.ErrConflict
+		}
+		return err
+	}
+	return tx.Commit(ctx)
+}
+
 func (r *PostgresRepository) CreateWebAuthnCredential(ctx context.Context, rec auth.WebAuthnCredentialRecord) error {
 	_, err := r.pool.Exec(ctx, `
 		INSERT INTO webauthn_credentials (

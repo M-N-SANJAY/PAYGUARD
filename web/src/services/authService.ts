@@ -1,5 +1,7 @@
 import type {
+  EnrollmentStatusResponse,
   SessionView,
+  WebAuthnAddPasskeyResponse,
   WebAuthnBeginResponse,
   WebAuthnCredentialRecord,
   WebAuthnFinishResponse,
@@ -36,7 +38,47 @@ export function isWebAuthnSupported(): boolean {
   return typeof window !== 'undefined' && typeof window.PublicKeyCredential !== 'undefined' && !!navigator.credentials;
 }
 
+async function createPasskeyCredential(options: Record<string, unknown>) {
+  const rawOpts = (options as { publicKey?: Record<string, unknown> }).publicKey ?? options;
+  const challenge = String(rawOpts.challenge ?? '');
+  const userObj = (rawOpts.user as Record<string, unknown>) ?? {};
+  const exclude = Array.isArray(rawOpts.excludeCredentials) ? rawOpts.excludeCredentials : [];
+
+  const created = (await navigator.credentials.create({
+    publicKey: {
+      ...(rawOpts as unknown as PublicKeyCredentialCreationOptions),
+      challenge: toArrayBuffer(base64UrlToUint8Array(challenge)),
+      user: {
+        ...(userObj as unknown as PublicKeyCredentialUserEntity),
+        id: toArrayBuffer(base64UrlToUint8Array(String(userObj.id ?? ''))),
+      },
+      excludeCredentials: exclude.map((item: { id: string; type: PublicKeyCredentialType }) => ({
+        ...item,
+        id: toArrayBuffer(base64UrlToUint8Array(item.id)),
+      })),
+    },
+  })) as PublicKeyCredential | null;
+
+  if (!created) {
+    throw new Error('Passkey registration was cancelled.');
+  }
+  const att = created.response as AuthenticatorAttestationResponse;
+  return {
+    id: created.id,
+    rawId: bufferToBase64Url(created.rawId),
+    type: created.type,
+    response: {
+      attestationObject: bufferToBase64Url(att.attestationObject),
+      clientDataJSON: bufferToBase64Url(att.clientDataJSON),
+    },
+  };
+}
+
 export const authService = {
+  async getEnrollmentStatus(): Promise<EnrollmentStatusResponse> {
+    return apiRequest<EnrollmentStatusResponse>('/v1/auth/enrollment/status', { auth: false });
+  },
+
   async getSession(): Promise<SessionView> {
     return apiRequest<SessionView>('/v1/auth/session');
   },
@@ -79,39 +121,7 @@ export const authService = {
       auth: false,
       body: { username: username.trim(), display_name: displayName.trim() },
     });
-    const rawOpts = (begin.options as { publicKey?: Record<string, unknown> }).publicKey ?? begin.options;
-    const challenge = String(rawOpts.challenge ?? '');
-    const userObj = (rawOpts.user as Record<string, unknown>) ?? {};
-    const exclude = Array.isArray(rawOpts.excludeCredentials) ? rawOpts.excludeCredentials : [];
-
-    const created = (await navigator.credentials.create({
-      publicKey: {
-        ...(rawOpts as unknown as PublicKeyCredentialCreationOptions),
-        challenge: toArrayBuffer(base64UrlToUint8Array(challenge)),
-        user: {
-          ...(userObj as unknown as PublicKeyCredentialUserEntity),
-          id: toArrayBuffer(base64UrlToUint8Array(String(userObj.id ?? ''))),
-        },
-        excludeCredentials: exclude.map((item: { id: string; type: PublicKeyCredentialType }) => ({
-          ...item,
-          id: toArrayBuffer(base64UrlToUint8Array(item.id)),
-        })),
-      },
-    })) as PublicKeyCredential | null;
-
-    if (!created) {
-      throw new Error('Passkey registration was cancelled.');
-    }
-    const att = created.response as AuthenticatorAttestationResponse;
-    const credentialPayload = {
-      id: created.id,
-      rawId: bufferToBase64Url(created.rawId),
-      type: created.type,
-      response: {
-        attestationObject: bufferToBase64Url(att.attestationObject),
-        clientDataJSON: bufferToBase64Url(att.clientDataJSON),
-      },
-    };
+    const credentialPayload = await createPasskeyCredential(begin.options);
     const finish = await apiRequest<WebAuthnFinishResponse>('/v1/auth/webauthn/register/finish', {
       method: 'POST',
       auth: false,
@@ -119,6 +129,23 @@ export const authService = {
     });
     setSessionToken(finish.session_token);
     return finish;
+  },
+
+  async addPasskey(): Promise<WebAuthnAddPasskeyResponse> {
+    if (!isWebAuthnSupported()) {
+      throw new Error('This browser does not support WebAuthn passkeys.');
+    }
+    const begin = await apiRequest<WebAuthnBeginResponse>('/v1/auth/webauthn/register/begin', {
+      method: 'POST',
+      auth: true,
+      body: {},
+    });
+    const credentialPayload = await createPasskeyCredential(begin.options);
+    return apiRequest<WebAuthnAddPasskeyResponse>('/v1/auth/webauthn/register/finish', {
+      method: 'POST',
+      auth: true,
+      body: { challenge_id: begin.challenge_id, credential: credentialPayload },
+    });
   },
 
   async loginWithPasskey(username: string): Promise<WebAuthnFinishResponse> {

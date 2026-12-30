@@ -2,6 +2,7 @@ package server
 
 import (
 	"bytes"
+	"context"
 	"crypto/ed25519"
 	"crypto/sha256"
 	"encoding/hex"
@@ -20,6 +21,7 @@ import (
 	"github.com/payguard/gateway/internal/auth"
 	"github.com/payguard/gateway/internal/crypto"
 	"github.com/payguard/gateway/internal/db"
+	"github.com/payguard/gateway/internal/evidence"
 	"github.com/payguard/gateway/internal/provider"
 	"github.com/payguard/gateway/internal/tazama"
 	pgwebauthn "github.com/payguard/gateway/internal/webauthn"
@@ -42,6 +44,14 @@ var (
 	validNonceRe = regexp.MustCompile(`^[A-Za-z0-9._:-]{8,128}$`)
 )
 
+// EvidenceStore provides durable, owner-scoped VPEB payment evidence retrieval and readiness checks.
+// Implemented by *db.PostgresRepository without introducing any additional database or pool.
+type EvidenceStore interface {
+	GetEvidenceByPermitOrTx(ctx context.Context, id string) (*db.StoredEvidenceBundleData, error)
+	ListEvidenceForUser(ctx context.Context, filter evidence.ExportFilter) ([]db.StoredEvidenceBundleData, error)
+	CheckEvidenceStoreReady(ctx context.Context) error
+}
+
 // Options configures optional Batch 1 & Batch 2 cryptographic, WebAuthn, provider, audit, and hardening settings.
 type Options struct {
 	KeyManager      *crypto.KeyManager
@@ -53,6 +63,9 @@ type Options struct {
 	ArenaExecutor   ArenaExecutor
 	AnchorService   *audit.AnchorService
 	AuditVerifier   *audit.Verifier
+	EvidenceStore   EvidenceStore
+	EvidenceSigner  *evidence.EvidenceSigner
+	EvidenceJournal *evidence.FileJournalStore
 	Security        SecurityConfig
 }
 
@@ -61,12 +74,15 @@ type Options struct {
 type Server struct {
 	store           auth.Backend
 	durable         *db.PostgresRepository
+	evidenceStore   EvidenceStore
 	worker          *worker.Client
 	provider        provider.Provider
 	riskEvaluator   tazama.Evaluator
 	arenaExecutor   ArenaExecutor
 	anchor          *audit.AnchorService
 	auditVerifier   *audit.Verifier
+	evidenceSigner  *evidence.EvidenceSigner
+	evidenceJournal *evidence.FileJournalStore
 	secCfg          SecurityConfig
 	km              *crypto.KeyManager
 	webauthn        *pgwebauthn.Service
@@ -146,6 +162,10 @@ func NewWithOptions(store auth.Backend, workerClient *worker.Client, logger *log
 	if pg, ok := store.(*db.PostgresRepository); ok {
 		durable = pg
 	}
+	evidenceStore := opts.EvidenceStore
+	if evidenceStore == nil && durable != nil {
+		evidenceStore = durable
+	}
 	prov := opts.Provider
 	if prov == nil {
 		prov = provider.NewMockProvider(provider.ModeApprove)
@@ -154,12 +174,15 @@ func NewWithOptions(store auth.Backend, workerClient *worker.Client, logger *log
 	s := &Server{
 		store:           store,
 		durable:         durable,
+		evidenceStore:   evidenceStore,
 		worker:          workerClient,
 		provider:        prov,
 		riskEvaluator:   opts.RiskEvaluator,
 		arenaExecutor:   opts.ArenaExecutor,
 		anchor:          opts.AnchorService,
 		auditVerifier:   opts.AuditVerifier,
+		evidenceSigner:  opts.EvidenceSigner,
+		evidenceJournal: opts.EvidenceJournal,
 		secCfg:          opts.Security,
 		km:              km,
 		webauthn:        waSvc,
@@ -221,6 +244,11 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("GET /v1/payments/{tx_id}", s.handleGetPaymentAttempt)
 	s.mux.HandleFunc("POST /v1/payments/{tx_id}/reconcile", s.handleReconcilePayment)
 
+	// Verifiable Payment Evidence Bundle (VPEB v1) — user-authenticated & owner-scoped.
+	s.mux.HandleFunc("GET /v1/permits/{permit_id}/evidence", s.handleGetPermitEvidence)
+	s.mux.HandleFunc("GET /v1/payments/{tx_id}/evidence", s.handleGetPaymentEvidence)
+	s.mux.HandleFunc("GET /v1/evidence/export", s.handleExportEvidence)
+
 	// Tamper-evident audit verification and checkpoint anchoring (admin-only).
 	s.mux.HandleFunc("POST /v1/audit/checkpoints", s.handleCreateAuditCheckpoint)
 	s.mux.HandleFunc("GET /v1/audit/verify", s.handleVerifyAuditChain)
@@ -233,6 +261,7 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("GET /v1/arena/runs/{run_id}", s.handleGetArenaRun)
 
 	// WebAuthn/passkey and cookie-less short-lived bearer sessions (human users only).
+	s.mux.HandleFunc("GET /v1/auth/enrollment/status", s.handleGetEnrollmentStatus)
 	s.mux.HandleFunc("POST /v1/auth/webauthn/register/begin", s.handleWebAuthnRegisterBegin)
 	s.mux.HandleFunc("POST /v1/auth/webauthn/register/finish", s.handleWebAuthnRegisterFinish)
 	s.mux.HandleFunc("POST /v1/auth/webauthn/login/begin", s.handleWebAuthnLoginBegin)
@@ -396,7 +425,15 @@ func (s *Server) requireUserSession(w http.ResponseWriter, r *http.Request) (*au
 			writeError(w, http.StatusUnauthorized, "SESSION_REVOKED", "user session has been revoked")
 		case errors.Is(err, auth.ErrForbidden):
 			writeError(w, http.StatusForbidden, "USER_INACTIVE", "user account is not active")
+		case errors.Is(err, auth.ErrSessionNotFound):
+			writeError(w, http.StatusUnauthorized, "INVALID_SESSION", "invalid or unrecognized user session bearer token")
 		default:
+			if s.durable != nil {
+				if _, dbErr := s.store.HealthCheck(r.Context()); dbErr != nil {
+					writeError(w, http.StatusServiceUnavailable, "DATABASE_UNAVAILABLE", "database unavailable; failing closed")
+					return nil, false
+				}
+			}
 			writeError(w, http.StatusUnauthorized, "INVALID_SESSION", "invalid or unrecognized user session bearer token")
 		}
 		return nil, false
@@ -533,34 +570,58 @@ func (s *Server) requireAgent(w http.ResponseWriter, r *http.Request, rawBody []
 	return agentIdent.AgentID, token, true
 }
 
+func (s *Server) evidenceStoreReadiness(ctx context.Context) (status string, backend string) {
+	if s.evidenceStore != nil {
+		err := s.evidenceStore.CheckEvidenceStoreReady(ctx)
+		if err == nil {
+			return "ready", "postgresql"
+		}
+		if errors.Is(err, db.ErrEvidenceSchemaMissing) {
+			return "schema_missing", "postgresql"
+		}
+		return "unavailable", "postgresql"
+	}
+	if s.evidenceJournal != nil {
+		return "ready", "file_journal"
+	}
+	return "unconfigured", "none"
+}
+
 func (s *Server) handleHealthz(w http.ResponseWriter, r *http.Request) {
+	evStatus, evBackend := s.evidenceStoreReadiness(r.Context())
 	dbStatus, dbErr := s.store.HealthCheck(r.Context())
 	if dbErr != nil || dbStatus == "unavailable" {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]any{
-			"gateway_status":  "degraded",
-			"gateway_pid":     os.Getpid(),
-			"database_status": "unavailable",
-			"error_code":      "DATABASE_UNAVAILABLE",
+			"gateway_status":         "degraded",
+			"gateway_pid":            os.Getpid(),
+			"database_status":        "unavailable",
+			"evidence_store_status":  evStatus,
+			"evidence_store_backend": evBackend,
+			"error_code":             "DATABASE_UNAVAILABLE",
 		})
 		return
 	}
 	health, err := s.worker.Health()
 	if err != nil {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]any{
-			"gateway_status":  "degraded",
-			"gateway_pid":     os.Getpid(),
-			"database_status": dbStatus,
-			"worker_status":   "unavailable",
-			"error_code":      "WORKER_UNAVAILABLE",
+			"gateway_status":         "degraded",
+			"gateway_pid":            os.Getpid(),
+			"database_status":        dbStatus,
+			"evidence_store_status":  evStatus,
+			"evidence_store_backend": evBackend,
+			"worker_status":          "unavailable",
+			"error_code":             "WORKER_UNAVAILABLE",
 		})
 		return
 	}
 	payload := map[string]any{
-		"gateway_status":  "ok",
-		"gateway_pid":     os.Getpid(),
-		"database_status": dbStatus,
-		"worker_status":   health.Status,
-		"worker":          health,
+		"gateway_status":         "ok",
+		"gateway_pid":            os.Getpid(),
+		"database_status":        dbStatus,
+		"evidence_store_status":  evStatus,
+		"evidence_store_backend": evBackend,
+		"worker_status":          health.Status,
+		"worker":                 health,
 	}
 	if s.riskEvaluator != nil {
 		rs := s.riskEvaluator.Health(r.Context())
@@ -1185,12 +1246,56 @@ func (s *Server) handleDispatchPayment(w http.ResponseWriter, r *http.Request) {
 
 // ── WebAuthn / Passkey & Cookie-less Bearer Session Endpoints ────────────────────────
 
+func (s *Server) handleGetEnrollmentStatus(w http.ResponseWriter, r *http.Request) {
+	status, err := s.webauthn.GetEnrollmentStatus(r.Context())
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "ENROLLMENT_STATUS_FAILED", "failed to check enrollment status")
+		return
+	}
+	writeJSON(w, http.StatusOK, status)
+}
+
 type webauthnRegisterBeginDTO struct {
-	Username    string `json:"username"`
-	DisplayName string `json:"display_name"`
+	Username    string `json:"username,omitempty"`
+	DisplayName string `json:"display_name,omitempty"`
 }
 
 func (s *Server) handleWebAuthnRegisterBegin(w http.ResponseWriter, r *http.Request) {
+	if strings.TrimSpace(r.Header.Get("Authorization")) != "" {
+		// Authenticated path: strictly add another passkey to the signed-in user's own account.
+		sess, ok := s.requireUserSession(w, r)
+		if !ok {
+			return
+		}
+		body, err := readBoundedBody(w, r, maxDispatchBodyBytes)
+		if err != nil {
+			writeError(w, http.StatusBadRequest, "INVALID_REQUEST", err.Error())
+			return
+		}
+		var req webauthnRegisterBeginDTO
+		if len(bytes.TrimSpace(body)) > 0 {
+			if err := decodeStrictJSONBytes(body, &req); err != nil {
+				writeError(w, http.StatusBadRequest, "INVALID_REQUEST", err.Error())
+				return
+			}
+		}
+		if req.Username != "" && strings.TrimSpace(req.Username) != sess.User.Username {
+			writeError(w, http.StatusForbidden, "FORBIDDEN", "authenticated passkey registration is restricted to the signed-in user")
+			return
+		}
+		res, err := s.webauthn.BeginAuthenticatedRegistration(r.Context(), sess.User.ID)
+		if err != nil {
+			if errors.Is(err, auth.ErrForbidden) {
+				writeError(w, http.StatusForbidden, "USER_INACTIVE", "user account is not active")
+				return
+			}
+			writeError(w, http.StatusInternalServerError, "WEBAUTHN_BEGIN_FAILED", "failed to start passkey registration")
+			return
+		}
+		writeJSON(w, http.StatusOK, res)
+		return
+	}
+
 	var req webauthnRegisterBeginDTO
 	if err := decodeStrictJSON(w, r, &req); err != nil {
 		writeError(w, http.StatusBadRequest, "INVALID_REQUEST", err.Error())
@@ -1201,6 +1306,8 @@ func (s *Server) handleWebAuthnRegisterBegin(w http.ResponseWriter, r *http.Requ
 		switch {
 		case errors.Is(err, pgwebauthn.ErrInvalidUsername), errors.Is(err, pgwebauthn.ErrInvalidDisplayName):
 			writeError(w, http.StatusBadRequest, "INVALID_USER_INPUT", err.Error())
+		case errors.Is(err, auth.ErrRegistrationClosed):
+			writeError(w, http.StatusForbidden, "REGISTRATION_CLOSED", "initial account setup is complete; public account registration is disabled")
 		case errors.Is(err, auth.ErrForbidden):
 			writeError(w, http.StatusForbidden, "USER_INACTIVE", "user account is not active")
 		default:
@@ -1234,6 +1341,8 @@ func (s *Server) writeWebAuthnFinishError(w http.ResponseWriter, err error) {
 		writeError(w, http.StatusUnauthorized, "CREDENTIAL_UNAVAILABLE", "passkey credential is unavailable or revoked")
 	case errors.Is(err, auth.ErrConflict):
 		writeError(w, http.StatusConflict, "CREDENTIAL_ALREADY_REGISTERED", "credential is already registered")
+	case errors.Is(err, auth.ErrRegistrationClosed):
+		writeError(w, http.StatusForbidden, "REGISTRATION_CLOSED", "initial account setup is complete; public account registration is disabled")
 	case errors.Is(err, auth.ErrForbidden):
 		writeError(w, http.StatusForbidden, "USER_INACTIVE", "user account is not active")
 	default:
@@ -1242,6 +1351,31 @@ func (s *Server) writeWebAuthnFinishError(w http.ResponseWriter, err error) {
 }
 
 func (s *Server) handleWebAuthnRegisterFinish(w http.ResponseWriter, r *http.Request) {
+	if strings.TrimSpace(r.Header.Get("Authorization")) != "" {
+		sess, ok := s.requireUserSession(w, r)
+		if !ok {
+			return
+		}
+		var req webauthnFinishDTO
+		if err := decodeStrictJSON(w, r, &req); err != nil {
+			writeError(w, http.StatusBadRequest, "INVALID_REQUEST", err.Error())
+			return
+		}
+		res, err := s.webauthn.FinishAuthenticatedRegistration(r.Context(), sess.User.ID, req.ChallengeID, req.Credential)
+		if err != nil {
+			s.writeWebAuthnFinishError(w, err)
+			return
+		}
+		s.logger.Printf("webauthn additional passkey registered: user_id=%s credential_id=%s session_id=%s", res.User.ID, res.CredentialID, sess.Session.SessionID)
+		writeJSON(w, http.StatusCreated, map[string]any{
+			"user":          res.User,
+			"credential_id": res.CredentialID,
+			"session":       sess.Session,
+			"auth_scheme":   "Bearer",
+		})
+		return
+	}
+
 	var req webauthnFinishDTO
 	if err := decodeStrictJSON(w, r, &req); err != nil {
 		writeError(w, http.StatusBadRequest, "INVALID_REQUEST", err.Error())

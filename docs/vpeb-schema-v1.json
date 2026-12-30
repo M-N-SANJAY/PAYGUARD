@@ -1,0 +1,702 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://payguard.local/schemas/payguard.vpeb.v1.json",
+  "title": "PAYGUARD Verifiable Payment Evidence Bundle (VPEB) v1",
+  "description": "Versioned, RFC 8785 canonicalized, SHA-256 integrity-verifiable evidence bundle capturing an AI-initiated payment attempt, its authorization policy snapshot, original AP2 artifacts, Rules 1-10 evaluations, and append-only lifecycle events.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "bundle_id",
+    "generated_at",
+    "evidence",
+    "integrity"
+  ],
+  "properties": {
+    "schema_version": {
+      "type": "string",
+      "const": "payguard.vpeb.v1"
+    },
+    "bundle_id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "generated_at": {
+      "type": "string",
+      "format": "date-time",
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]+)?Z$"
+    },
+    "evidence": {
+      "$ref": "#/$defs/EvidencePayload"
+    },
+    "integrity": {
+      "$ref": "#/$defs/IntegrityEnvelope"
+    }
+  },
+  "$defs": {
+    "HexSha256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "NullableHexSha256": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "UtcTimestamp": {
+      "type": "string",
+      "format": "date-time",
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]+)?Z$"
+    },
+    "NullableUtcTimestamp": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "format": "date-time",
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]+)?Z$"
+    },
+    "Currency": {
+      "type": "string",
+      "pattern": "^[A-Z]{3}$"
+    },
+    "Decision": {
+      "type": "string",
+      "enum": [
+        "ALLOW",
+        "ASK_USER",
+        "BLOCK"
+      ]
+    },
+    "EvidencePayload": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "transaction",
+        "participants",
+        "mission",
+        "ap2_evidence",
+        "policy_evaluation",
+        "price_evidence",
+        "user_decision",
+        "provider_lifecycle",
+        "completeness"
+      ],
+      "properties": {
+        "transaction": { "$ref": "#/$defs/TransactionSection" },
+        "participants": { "$ref": "#/$defs/ParticipantsSection" },
+        "mission": { "$ref": "#/$defs/MissionSection" },
+        "ap2_evidence": { "$ref": "#/$defs/AP2EvidenceSection" },
+        "policy_evaluation": { "$ref": "#/$defs/PolicyEvaluationSection" },
+        "price_evidence": { "$ref": "#/$defs/PriceEvidenceSection" },
+        "user_decision": { "$ref": "#/$defs/UserDecisionSection" },
+        "provider_lifecycle": { "$ref": "#/$defs/ProviderLifecycleSection" },
+        "completeness": { "$ref": "#/$defs/CompletenessSection" }
+      }
+    },
+    "TransactionSection": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "bundle_id",
+        "permit_id",
+        "attempt_id",
+        "tx_id",
+        "idempotency_key",
+        "request_fingerprint_sha256",
+        "mission_id",
+        "currency",
+        "amount_minor",
+        "quantity",
+        "decision",
+        "lifecycle_state",
+        "permit_state",
+        "settlement_status",
+        "checkout_hash",
+        "timestamps"
+      ],
+      "properties": {
+        "bundle_id": { "type": "string", "minLength": 1 },
+        "permit_id": { "type": ["string", "null"] },
+        "attempt_id": { "type": ["string", "null"] },
+        "tx_id": { "type": "string", "minLength": 1 },
+        "idempotency_key": { "type": "string" },
+        "request_fingerprint_sha256": { "type": ["string", "null"] },
+        "mission_id": { "type": "string" },
+        "currency": { "$ref": "#/$defs/Currency" },
+        "amount_minor": { "type": "integer", "minimum": 0 },
+        "quantity": { "type": "integer", "minimum": 0 },
+        "decision": { "$ref": "#/$defs/Decision" },
+        "lifecycle_state": { "type": "string", "minLength": 1 },
+        "permit_state": { "type": ["string", "null"] },
+        "settlement_status": { "type": "string", "minLength": 1 },
+        "checkout_hash": { "type": "string" },
+        "timestamps": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "created_at",
+            "evaluated_at",
+            "permit_issued_at",
+            "permit_expires_at",
+            "updated_at"
+          ],
+          "properties": {
+            "created_at": { "$ref": "#/$defs/NullableUtcTimestamp" },
+            "evaluated_at": { "$ref": "#/$defs/NullableUtcTimestamp" },
+            "permit_issued_at": { "$ref": "#/$defs/NullableUtcTimestamp" },
+            "permit_expires_at": { "$ref": "#/$defs/NullableUtcTimestamp" },
+            "updated_at": { "$ref": "#/$defs/NullableUtcTimestamp" }
+          }
+        }
+      }
+    },
+    "ParticipantsSection": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["user_ref", "agent", "merchant"],
+      "properties": {
+        "user_ref": { "type": ["string", "null"] },
+        "agent": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "registered_agent_id",
+            "claimed_agent_id",
+            "authenticated_agent_id",
+            "registration_status",
+            "payment_authority_active",
+            "capability_grant",
+            "key_references"
+          ],
+          "properties": {
+            "registered_agent_id": { "type": ["string", "null"] },
+            "claimed_agent_id": { "type": "string" },
+            "authenticated_agent_id": { "type": ["string", "null"] },
+            "registration_status": { "type": "string" },
+            "payment_authority_active": { "type": "boolean" },
+            "capability_grant": {
+              "type": ["object", "null"],
+              "properties": {
+                "grant_id": { "type": ["string", "null"] },
+                "scope": { "type": ["string", "null"] },
+                "mission_id": { "type": ["string", "null"] },
+                "revoked": { "type": "boolean" },
+                "expires_at": { "$ref": "#/$defs/NullableUtcTimestamp" }
+              }
+            },
+            "key_references": {
+              "type": "array",
+              "items": { "$ref": "#/$defs/KeyReference" }
+            }
+          }
+        },
+        "merchant": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "merchant_id",
+            "display_name",
+            "canonical_domain",
+            "checkout_domain",
+            "payee_id",
+            "registered_payee_id",
+            "verification_status",
+            "previously_paid",
+            "key_references"
+          ],
+          "properties": {
+            "merchant_id": { "type": "string" },
+            "display_name": { "type": ["string", "null"] },
+            "canonical_domain": { "type": ["string", "null"] },
+            "checkout_domain": { "type": "string" },
+            "payee_id": { "type": "string" },
+            "registered_payee_id": { "type": ["string", "null"] },
+            "verification_status": { "type": "string" },
+            "previously_paid": { "type": ["boolean", "null"] },
+            "key_references": {
+              "type": "array",
+              "items": { "$ref": "#/$defs/KeyReference" }
+            }
+          }
+        }
+      }
+    },
+    "KeyReference": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["role", "algorithm", "fingerprint_sha256"],
+      "properties": {
+        "role": { "type": "string" },
+        "key_id": { "type": ["string", "null"] },
+        "algorithm": { "type": "string" },
+        "fingerprint_sha256": { "type": "string" }
+      }
+    },
+    "MissionSection": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "present",
+        "mission_id",
+        "mission_version",
+        "policy_snapshot_digest_sha256",
+        "purpose",
+        "status_at_authorization",
+        "approved_at_authorization",
+        "currency",
+        "max_item_price_paise",
+        "max_total_expenditure_paise",
+        "spent_paise_at_authorization",
+        "held_paise_at_authorization",
+        "max_quantity_per_tx",
+        "max_cumulative_quantity",
+        "qty_bought_at_authorization",
+        "qty_held_at_authorization",
+        "velocity_policy",
+        "merchant_restrictions",
+        "valid_from",
+        "valid_until",
+        "permit_ttl_secs"
+      ],
+      "properties": {
+        "present": { "type": "boolean" },
+        "mission_id": { "type": "string" },
+        "mission_version": { "type": ["integer", "null"], "minimum": 1 },
+        "policy_snapshot_digest_sha256": { "type": ["string", "null"] },
+        "purpose": { "type": ["string", "null"] },
+        "status_at_authorization": { "type": ["string", "null"] },
+        "approved_at_authorization": { "type": ["boolean", "null"] },
+        "currency": { "type": ["string", "null"] },
+        "max_item_price_paise": { "type": ["integer", "null"], "minimum": 0 },
+        "max_total_expenditure_paise": { "type": ["integer", "null"], "minimum": 0 },
+        "spent_paise_at_authorization": { "type": ["integer", "null"], "minimum": 0 },
+        "held_paise_at_authorization": { "type": ["integer", "null"], "minimum": 0 },
+        "max_quantity_per_tx": { "type": ["integer", "null"], "minimum": 0 },
+        "max_cumulative_quantity": { "type": ["integer", "null"], "minimum": 0 },
+        "qty_bought_at_authorization": { "type": ["integer", "null"], "minimum": 0 },
+        "qty_held_at_authorization": { "type": ["integer", "null"], "minimum": 0 },
+        "velocity_policy": {
+          "type": ["object", "null"],
+          "properties": {
+            "window_secs": { "type": "integer", "minimum": 0 },
+            "ask_user_after_requests": { "type": "integer", "minimum": 0 },
+            "block_after_requests": { "type": "integer", "minimum": 0 }
+          }
+        },
+        "merchant_restrictions": {
+          "type": ["object", "null"],
+          "properties": {
+            "verified_merchants_only": { "type": "boolean" },
+            "first_time_merchant_requires_approval": { "type": "boolean" },
+            "max_price_drift_bps": { "type": "integer", "minimum": 0 },
+            "fee_policy": { "type": "string" },
+            "require_ap2_evidence": { "type": "boolean" },
+            "require_seller_quote": { "type": "boolean" }
+          }
+        },
+        "valid_from": { "$ref": "#/$defs/NullableUtcTimestamp" },
+        "valid_until": { "$ref": "#/$defs/NullableUtcTimestamp" },
+        "permit_ttl_secs": { "type": ["integer", "null"], "minimum": 0 }
+      }
+    },
+    "AP2EvidenceSection": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "present",
+        "protocol",
+        "spec_version",
+        "spec_commit",
+        "adapter_contract_version",
+        "flow_mode",
+        "verification_status",
+        "verified_at",
+        "verification_error_codes",
+        "mandate_vcts",
+        "bindings",
+        "trust_anchors",
+        "artifacts"
+      ],
+      "properties": {
+        "present": { "type": "boolean" },
+        "protocol": { "type": "string", "const": "AP2" },
+        "spec_version": { "type": "string", "const": "v0.2" },
+        "spec_commit": { "type": "string", "const": "e1ea56db72a6385bce3e5c1112b3a56ce60acb43" },
+        "adapter_contract_version": { "type": "string", "const": "payguard.ap2.v1" },
+        "flow_mode": { "type": ["string", "null"], "enum": ["DIRECT", "AUTONOMOUS", null] },
+        "verification_status": {
+          "type": "string",
+          "enum": ["VERIFIED", "FAILED", "NOT_PRESENT", "VERIFIER_UNAVAILABLE"]
+        },
+        "verified_at": { "$ref": "#/$defs/NullableUtcTimestamp" },
+        "verification_error_codes": {
+          "type": "array",
+          "items": { "type": "string" }
+        },
+        "mandate_vcts": {
+          "type": ["object", "null"],
+          "properties": {
+            "open_checkout_mandate_vct": { "type": ["string", "null"] },
+            "checkout_mandate_vct": { "type": ["string", "null"] },
+            "open_payment_mandate_vct": { "type": ["string", "null"] },
+            "payment_mandate_vct": { "type": ["string", "null"] }
+          }
+        },
+        "bindings": {
+          "type": ["object", "null"],
+          "properties": {
+            "computed_checkout_hash": { "type": ["string", "null"] },
+            "closed_checkout_hash": { "type": ["string", "null"] },
+            "payment_transaction_id": { "type": ["string", "null"] },
+            "closed_payment_leaf_hash": { "type": ["string", "null"] },
+            "open_checkout_sd_hash": { "type": ["string", "null"] },
+            "open_payment_conditional_tx_id": { "type": ["string", "null"] },
+            "bound_agent_jwk_thumbprint": { "type": ["string", "null"] },
+            "receipt_verified": { "type": ["boolean", "null"] },
+            "receipt_reference": { "type": ["string", "null"] }
+          }
+        },
+        "trust_anchors": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["role", "kty", "crv", "fingerprint_sha256_b64url"],
+            "properties": {
+              "role": { "type": "string" },
+              "kid": { "type": ["string", "null"] },
+              "kty": { "type": "string" },
+              "crv": { "type": "string" },
+              "fingerprint_sha256_b64url": { "type": "string" }
+            }
+          }
+        },
+        "artifacts": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/AP2Artifact" }
+        }
+      }
+    },
+    "AP2Artifact": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "role",
+        "media_type",
+        "serialization",
+        "original_content",
+        "disclosures",
+        "sha256_hex",
+        "sha256_b64url",
+        "verification_result",
+        "verified_at"
+      ],
+      "properties": {
+        "role": { "type": "string", "minLength": 1 },
+        "media_type": { "type": "string", "minLength": 1 },
+        "serialization": { "type": "string", "minLength": 1 },
+        "original_content": { "type": "string" },
+        "disclosures": {
+          "type": "array",
+          "items": { "type": "string" }
+        },
+        "sha256_hex": { "$ref": "#/$defs/HexSha256" },
+        "sha256_b64url": { "type": "string", "minLength": 1 },
+        "verification_result": { "type": "string" },
+        "verified_at": { "$ref": "#/$defs/NullableUtcTimestamp" }
+      }
+    },
+    "PolicyEvaluationSection": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "ruleset_version",
+        "engine_decision",
+        "reason_codes",
+        "short_circuited",
+        "short_circuit_rule_id",
+        "evaluated_at",
+        "rules",
+        "external_risk"
+      ],
+      "properties": {
+        "ruleset_version": { "type": "string", "const": "payguard.rules.v1" },
+        "engine_decision": { "$ref": "#/$defs/Decision" },
+        "reason_codes": { "type": "array", "items": { "type": "string" } },
+        "short_circuited": { "type": "boolean" },
+        "short_circuit_rule_id": { "type": ["string", "null"] },
+        "evaluated_at": { "$ref": "#/$defs/NullableUtcTimestamp" },
+        "rules": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/RuleEvaluationRecord" }
+        },
+        "external_risk": { "type": ["object", "null"] }
+      }
+    },
+    "RuleEvaluationRecord": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "rule_id",
+        "rule_number",
+        "rule_version",
+        "result",
+        "decision_effect",
+        "reason_codes",
+        "explanation",
+        "evaluated_at",
+        "evidence_refs"
+      ],
+      "properties": {
+        "rule_id": { "type": "string", "minLength": 1 },
+        "rule_number": { "type": "integer", "minimum": 1, "maximum": 10 },
+        "rule_version": { "type": "string", "minLength": 1 },
+        "result": {
+          "type": "string",
+          "enum": ["PASS", "FAIL", "NOT_EVALUATED", "NOT_APPLICABLE"]
+        },
+        "decision_effect": {
+          "type": "string",
+          "enum": ["NONE", "INFO", "ASK_USER", "BLOCK"]
+        },
+        "reason_codes": { "type": "array", "items": { "type": "string" } },
+        "explanation": { "type": "string" },
+        "evaluated_at": { "$ref": "#/$defs/NullableUtcTimestamp" },
+        "evidence_refs": { "type": "array", "items": { "type": "string" } }
+      }
+    },
+    "PriceEvidenceSection": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "currency",
+        "original_quoted_amount_minor",
+        "merchant_checkout_amount_minor",
+        "difference_minor",
+        "drift_bps_truncated",
+        "has_fractional_bps_remainder",
+        "max_allowed_drift_bps",
+        "drift_exceeds_threshold",
+        "breakdown_valid",
+        "has_undisclosed_fees",
+        "checkout_artifact_ref",
+        "seller_quote_id",
+        "seller_quote_digest_sha256",
+        "line_items",
+        "price_breakdown"
+      ],
+      "properties": {
+        "currency": { "$ref": "#/$defs/Currency" },
+        "original_quoted_amount_minor": { "type": "integer", "minimum": 0 },
+        "merchant_checkout_amount_minor": { "type": "integer", "minimum": 0 },
+        "difference_minor": { "type": "integer" },
+        "drift_bps_truncated": { "type": ["integer", "null"], "minimum": 0 },
+        "has_fractional_bps_remainder": { "type": ["boolean", "null"] },
+        "max_allowed_drift_bps": { "type": ["integer", "null"], "minimum": 0 },
+        "drift_exceeds_threshold": { "type": ["boolean", "null"] },
+        "breakdown_valid": { "type": "boolean" },
+        "has_undisclosed_fees": { "type": "boolean" },
+        "checkout_artifact_ref": { "type": ["string", "null"] },
+        "seller_quote_id": { "type": ["string", "null"] },
+        "seller_quote_digest_sha256": { "type": ["string", "null"] },
+        "line_items": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "item_id": { "type": "string" },
+              "title": { "type": "string" },
+              "quantity": { "type": "integer", "minimum": 0 },
+              "unit_price_paise": { "type": "integer", "minimum": 0 }
+            }
+          }
+        },
+        "price_breakdown": {
+          "type": ["object", "null"],
+          "properties": {
+            "items_subtotal_paise": { "type": "integer", "minimum": 0 },
+            "tax_paise": { "type": "integer", "minimum": 0 },
+            "shipping_paise": { "type": "integer", "minimum": 0 },
+            "fees": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "label": { "type": "string" },
+                  "amount_paise": { "type": "integer", "minimum": 0 },
+                  "disclosed_upfront": { "type": "boolean" }
+                }
+              }
+            },
+            "discount_paise": { "type": "integer", "minimum": 0 },
+            "final_payable_paise": { "type": "integer", "minimum": 0 }
+          }
+        }
+      }
+    },
+    "UserDecisionSection": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "approval_required",
+        "available_options",
+        "recorded_action",
+        "authenticated_actor_ref",
+        "approval_id",
+        "decision_timestamp",
+        "decision_outcome",
+        "permit_ref",
+        "consent_proof_note"
+      ],
+      "properties": {
+        "approval_required": { "type": "boolean" },
+        "available_options": { "type": "array", "items": { "type": "string" } },
+        "recorded_action": { "type": ["string", "null"] },
+        "authenticated_actor_ref": { "type": ["string", "null"] },
+        "approval_id": { "type": ["string", "null"] },
+        "decision_timestamp": { "$ref": "#/$defs/NullableUtcTimestamp" },
+        "decision_outcome": { "type": ["string", "null"] },
+        "permit_ref": { "type": ["string", "null"] },
+        "consent_proof_note": { "type": "string" }
+      }
+    },
+    "ProviderLifecycleSection": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "provider_name",
+        "current_attempt_state",
+        "current_permit_state",
+        "authorization_status",
+        "capture_status",
+        "settlement_status",
+        "provider_ref",
+        "capture_ref",
+        "provider_code",
+        "provider_idempotency_key",
+        "capture_idempotency_key",
+        "events"
+      ],
+      "properties": {
+        "provider_name": { "type": "string" },
+        "current_attempt_state": { "type": "string" },
+        "current_permit_state": { "type": ["string", "null"] },
+        "authorization_status": { "type": "string" },
+        "capture_status": { "type": "string" },
+        "settlement_status": { "type": "string" },
+        "provider_ref": { "type": ["string", "null"] },
+        "capture_ref": { "type": ["string", "null"] },
+        "provider_code": { "type": ["string", "null"] },
+        "provider_idempotency_key": { "type": ["string", "null"] },
+        "capture_idempotency_key": { "type": ["string", "null"] },
+        "events": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/LifecycleEvent" }
+        }
+      }
+    },
+    "LifecycleEvent": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "event_id",
+        "permit_id",
+        "tx_id",
+        "sequence_number",
+        "event_type",
+        "occurred_at",
+        "recorded_at",
+        "event_source",
+        "payload",
+        "prev_event_hash",
+        "event_hash"
+      ],
+      "properties": {
+        "event_id": { "type": "string", "minLength": 1 },
+        "permit_id": { "type": ["string", "null"] },
+        "tx_id": { "type": "string", "minLength": 1 },
+        "sequence_number": { "type": "integer", "minimum": 1 },
+        "event_type": { "type": "string", "minLength": 1 },
+        "occurred_at": { "$ref": "#/$defs/UtcTimestamp" },
+        "recorded_at": { "$ref": "#/$defs/UtcTimestamp" },
+        "event_source": { "type": "string", "minLength": 1 },
+        "payload": { "type": "object" },
+        "prev_event_hash": { "$ref": "#/$defs/HexSha256" },
+        "event_hash": { "$ref": "#/$defs/HexSha256" }
+      }
+    },
+    "CompletenessSection": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["status", "missing_artifacts", "notes"],
+      "properties": {
+        "status": {
+          "type": "string",
+          "enum": ["COMPLETE", "PARTIAL", "PENDING"]
+        },
+        "missing_artifacts": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["category", "required", "reason"],
+            "properties": {
+              "category": { "type": "string", "minLength": 1 },
+              "required": { "type": "boolean" },
+              "reason": { "type": "string", "minLength": 1 }
+            }
+          }
+        },
+        "notes": { "type": "array", "items": { "type": "string" } }
+      }
+    },
+    "IntegrityEnvelope": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "canonicalization",
+        "hash_algorithm",
+        "payload_digest_sha256",
+        "event_chain_head_hash",
+        "event_chain_length",
+        "event_chain_verified",
+        "signing_status",
+        "signature"
+      ],
+      "properties": {
+        "canonicalization": { "type": "string", "const": "RFC8785" },
+        "hash_algorithm": { "type": "string", "const": "SHA-256" },
+        "payload_digest_sha256": { "$ref": "#/$defs/HexSha256" },
+        "event_chain_head_hash": { "$ref": "#/$defs/NullableHexSha256" },
+        "event_chain_length": { "type": "integer", "minimum": 0 },
+        "event_chain_verified": { "type": "boolean" },
+        "signing_status": {
+          "type": "string",
+          "enum": ["HASH_ONLY", "ED25519_SIGNED"]
+        },
+        "signature": {
+          "type": ["object", "null"],
+          "additionalProperties": false,
+          "required": [
+            "algorithm",
+            "key_id",
+            "public_key_hex",
+            "signature_hex",
+            "signed_at"
+          ],
+          "properties": {
+            "algorithm": { "type": "string", "const": "Ed25519" },
+            "key_id": { "type": "string", "minLength": 1 },
+            "public_key_hex": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+            "signature_hex": { "type": "string", "pattern": "^[0-9a-f]{128}$" },
+            "signed_at": { "$ref": "#/$defs/UtcTimestamp" }
+          }
+        }
+      }
+    }
+  }
+}

@@ -815,6 +815,43 @@ func (r *PostgresRepository) AuthorizeWithRustAndRiskTx(
 		aidPtr = &aid
 		mid := mView.MissionID
 		midPtr = &mid
+		pID := permitIDPtr(out.Response.Permit)
+		if err := saveEvidenceSnapshotTx(ctx, tx, attemptID, req.TxID, pID, mView.OwnerUserID, mView.MissionID, mView.CurrentVersion, agentID, req.MerchantID, out.EvidenceSnapshot, ts); err != nil {
+			return nil, err
+		}
+		if err := appendEvidenceEventTx(ctx, tx, attemptID, req.TxID, pID,
+			"auth_eval:"+attemptID, "AUTHORIZATION_EVALUATED", "RUST_CORE",
+			ts, ts, map[string]any{
+				"decision":      out.Response.Decision,
+				"reason_codes":  out.Response.ReasonCodes,
+				"attempt_state": attemptState,
+				"amount_minor":  req.PriceBreakdown.FinalPayablePaise,
+				"currency":      req.Currency,
+				"ap2_verified":  out.Response.AP2Verified,
+			}); err != nil {
+			return nil, err
+		}
+		if out.ApprovalConsumed && req.ApprovalToken != nil && *req.ApprovalToken != "" {
+			if err := appendEvidenceEventTx(ctx, tx, attemptID, req.TxID, pID,
+				"approval_consumed:"+*req.ApprovalToken, "USER_APPROVAL_CONSUMED", "GO_GATEWAY",
+				ts, ts, map[string]any{
+					"approval_id": *req.ApprovalToken,
+				}); err != nil {
+				return nil, err
+			}
+		}
+		if attemptState == lifecycle.AttemptHeld && out.Response.Permit != nil {
+			if err := appendEvidenceEventTx(ctx, tx, attemptID, req.TxID, pID,
+				"permit_issued:"+out.Response.Permit.PermitID, "PERMIT_ISSUED", "RUST_CORE",
+				time.Unix(out.Response.Permit.IssuedAtUnixTS, 0).UTC(), ts, map[string]any{
+					"permit_id":     out.Response.Permit.PermitID,
+					"permit_state":  lifecycle.PermitIssued,
+					"attempt_state": lifecycle.AttemptHeld,
+					"expires_at":    time.Unix(out.Response.Permit.ExpiresAtUnixTS, 0).UTC().Format(time.RFC3339),
+				}); err != nil {
+				return nil, err
+			}
+		}
 	}
 	auditPayload := map[string]any{
 		"tx_id":                  req.TxID,

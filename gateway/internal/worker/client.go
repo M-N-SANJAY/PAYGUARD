@@ -318,6 +318,7 @@ type AuthoritativeEvalOutput struct {
 	PermitCanonicalDigestHex *string                   `json:"permit_canonical_digest_hex,omitempty"`
 	PermitHMACTagHex         *string                   `json:"permit_hmac_tag_hex,omitempty"`
 	PermitSigningKeyID       *string                   `json:"permit_signing_key_id,omitempty"`
+	EvidenceSnapshot         json.RawMessage           `json:"evidence_snapshot,omitempty"`
 }
 
 // PermitVerificationPayload matches Rust's PermitVerificationPayload.

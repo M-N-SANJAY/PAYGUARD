@@ -25,6 +25,7 @@ var (
 	ErrMissionHoldRejected   = errors.New("atomic mission hold rejected")
 	ErrConflict              = errors.New("resource conflict")
 	ErrForbidden             = errors.New("forbidden")
+	ErrRegistrationClosed    = errors.New("initial account registration is closed")
 )
 
 // KeyMetadataRecord stores non-secret server cryptographic key metadata.
@@ -264,6 +265,8 @@ type Backend interface {
 	GetUserByID(ctx context.Context, userID string) (*UserRecord, error)
 	SaveWebAuthnChallenge(ctx context.Context, rec WebAuthnChallengeRecord) error
 	ConsumeWebAuthnChallenge(ctx context.Context, challengeID, ceremonyType string, now time.Time) (*WebAuthnChallengeRecord, error)
+	CountWebAuthnCredentials(ctx context.Context) (int, error)
+	CreateBootstrapWebAuthnCredential(ctx context.Context, rec WebAuthnCredentialRecord) error
 	CreateWebAuthnCredential(ctx context.Context, rec WebAuthnCredentialRecord) error
 	ListActiveWebAuthnCredentials(ctx context.Context, userID string) ([]WebAuthnCredentialRecord, error)
 	UpdateWebAuthnCredentialAfterLogin(ctx context.Context, credID string, signCount uint32, backupEligible, backupState, userVerified bool, usedAt time.Time) error

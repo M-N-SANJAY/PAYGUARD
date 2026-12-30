@@ -392,3 +392,115 @@ func TestWebAuthnConfigProductionFailClosed(t *testing.T) {
 		t.Fatalf("unexpected cfg: %+v", cfg)
 	}
 }
+
+func TestWebAuthnBootstrapLockAndAuthenticatedPasskeyEnrollment(t *testing.T) {
+	ctx := context.Background()
+	svc, _, _ := newTestService(t)
+	va1 := newVirtualAuthenticator(t, "localhost", "http://localhost:5173")
+	va2 := newVirtualAuthenticator(t, "localhost", "http://localhost:5173")
+
+	// 1. Initially uninitialized and registration open.
+	status, err := svc.GetEnrollmentStatus(ctx)
+	if err != nil {
+		t.Fatalf("GetEnrollmentStatus: %v", err)
+	}
+	if status.Initialized || !status.RegistrationOpen || status.RPID != "localhost" {
+		t.Fatalf("unexpected initial enrollment status: %+v", status)
+	}
+
+	// 2. Cancelled first-user registration (begin without finish) must not lock out retry.
+	aborted, err := svc.BeginRegistration(ctx, "owner@example.com", "Owner")
+	if err != nil {
+		t.Fatalf("first BeginRegistration: %v", err)
+	}
+	if aborted.ChallengeID == "" {
+		t.Fatalf("expected challenge id")
+	}
+	status, err = svc.GetEnrollmentStatus(ctx)
+	if err != nil {
+		t.Fatalf("GetEnrollmentStatus after abort: %v", err)
+	}
+	if status.Initialized || !status.RegistrationOpen {
+		t.Fatalf("aborted begin must keep enrollment open, got %+v", status)
+	}
+
+	// 3. Complete first-user registration.
+	regBegin, err := svc.BeginRegistration(ctx, "owner@example.com", "Owner")
+	if err != nil {
+		t.Fatalf("retry BeginRegistration: %v", err)
+	}
+	regResp := va1.createAttestationJSON(t, extractChallengeFromCreation(t, regBegin.Options), "", "")
+	regFinish, err := svc.FinishRegistration(ctx, regBegin.ChallengeID, regResp)
+	if err != nil {
+		t.Fatalf("FinishRegistration: %v", err)
+	}
+	ownerID := regFinish.User.ID
+
+	// 4. Enrollment is now initialized and public registration is closed.
+	status, err = svc.GetEnrollmentStatus(ctx)
+	if err != nil {
+		t.Fatalf("GetEnrollmentStatus after bootstrap: %v", err)
+	}
+	if !status.Initialized || status.RegistrationOpen {
+		t.Fatalf("expected initialized=true registration_open=false, got %+v", status)
+	}
+	if _, err := svc.BeginRegistration(ctx, "attacker@example.com", "Attacker"); !errors.Is(err, auth.ErrRegistrationClosed) {
+		t.Fatalf("expected ErrRegistrationClosed for new username, got %v", err)
+	}
+	if _, err := svc.BeginRegistration(ctx, "owner@example.com", "Hijack"); !errors.Is(err, auth.ErrRegistrationClosed) {
+		t.Fatalf("expected ErrRegistrationClosed for existing username, got %v", err)
+	}
+	if _, err := svc.FinishRegistration(ctx, aborted.ChallengeID, va2.createAttestationJSON(t, extractChallengeFromCreation(t, aborted.Options), "", "")); !errors.Is(err, auth.ErrRegistrationClosed) {
+		t.Fatalf("expected ErrRegistrationClosed finishing stale bootstrap challenge, got %v", err)
+	}
+
+	// 5. Authenticated owner can add a second unique passkey.
+	addBegin, err := svc.BeginAuthenticatedRegistration(ctx, ownerID)
+	if err != nil {
+		t.Fatalf("BeginAuthenticatedRegistration: %v", err)
+	}
+	addResp := va2.createAttestationJSON(t, extractChallengeFromCreation(t, addBegin.Options), "", "")
+	addFinish, err := svc.FinishAuthenticatedRegistration(ctx, ownerID, addBegin.ChallengeID, addResp)
+	if err != nil {
+		t.Fatalf("FinishAuthenticatedRegistration: %v", err)
+	}
+	if addFinish.CredentialID == "" || addFinish.CredentialID == regFinish.CredentialID {
+		t.Fatalf("expected distinct second credential ID")
+	}
+
+	// 6. Duplicate credential ID is rejected with ErrConflict.
+	dupBegin, err := svc.BeginAuthenticatedRegistration(ctx, ownerID)
+	if err != nil {
+		t.Fatalf("BeginAuthenticatedRegistration(dup): %v", err)
+	}
+	dupResp := va2.createAttestationJSON(t, extractChallengeFromCreation(t, dupBegin.Options), "", "")
+	if _, err := svc.FinishAuthenticatedRegistration(ctx, ownerID, dupBegin.ChallengeID, dupResp); !errors.Is(err, auth.ErrConflict) {
+		t.Fatalf("expected ErrConflict for duplicate credential ID, got %v", err)
+	}
+
+	// 7. Cross-user challenge finish is rejected with ErrForbidden.
+	crossBegin, err := svc.BeginAuthenticatedRegistration(ctx, ownerID)
+	if err != nil {
+		t.Fatalf("BeginAuthenticatedRegistration(cross): %v", err)
+	}
+	va3 := newVirtualAuthenticator(t, "localhost", "http://localhost:5173")
+	crossResp := va3.createAttestationJSON(t, extractChallengeFromCreation(t, crossBegin.Options), "", "")
+	if _, err := svc.FinishAuthenticatedRegistration(ctx, "different-user-id", crossBegin.ChallengeID, crossResp); !errors.Is(err, auth.ErrForbidden) {
+		t.Fatalf("expected ErrForbidden for cross-user finish, got %v", err)
+	}
+
+	// 8. Revoking all credentials does NOT reopen public registration.
+	if _, err := svc.RevokeCredential(ctx, ownerID, regFinish.CredentialID, "cleanup"); err != nil {
+		t.Fatalf("revoke cred 1: %v", err)
+	}
+	if _, err := svc.RevokeCredential(ctx, ownerID, addFinish.CredentialID, "cleanup"); err != nil {
+		t.Fatalf("revoke cred 2: %v", err)
+	}
+	status, err = svc.GetEnrollmentStatus(ctx)
+	if err != nil {
+		t.Fatalf("GetEnrollmentStatus after revoke: %v", err)
+	}
+	if !status.Initialized || status.RegistrationOpen {
+		t.Fatalf("revoking passkeys must not reopen public registration, got %+v", status)
+	}
+}

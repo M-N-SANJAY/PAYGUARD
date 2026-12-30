@@ -7,24 +7,45 @@ import { Button } from '../components/ui/Button';
 import { StatusBadge } from '../components/ui/StatusBadge';
 import { ErrorBanner } from '../components/ui/Feedback';
 import { formatTimestampIST } from '../utils/format';
-import type { WebAuthnCredentialRecord } from '../types/api';
+import type { EnrollmentStatusResponse, WebAuthnCredentialRecord } from '../types/api';
 
 export const SettingsPage: React.FC = () => {
   const { mode, setMode, user, session, isAuthenticated, refreshSession, logout, gatewayHealth } = useApp();
   const [credentials, setCredentials] = useState<WebAuthnCredentialRecord[]>([]);
+  const [enrollmentStatus, setEnrollmentStatus] = useState<EnrollmentStatusResponse | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
 
   useEffect(() => {
+    let active = true;
     if (mode === 'live' && isAuthenticated) {
       authService
         .listCredentials()
-        .then(setCredentials)
-        .catch(() => setCredentials([]));
+        .then((list) => {
+          if (active) setCredentials(list);
+        })
+        .catch(() => {
+          if (active) setCredentials([]);
+        });
+      setEnrollmentStatus(null);
+    } else if (mode === 'live' && !isAuthenticated) {
+      setCredentials([]);
+      authService
+        .getEnrollmentStatus()
+        .then((status) => {
+          if (active) setEnrollmentStatus(status);
+        })
+        .catch(() => {
+          if (active) setEnrollmentStatus(null);
+        });
     } else {
       setCredentials([]);
+      setEnrollmentStatus(null);
     }
+    return () => {
+      active = false;
+    };
   }, [mode, isAuthenticated]);
 
   const handleRotate = async () => {
@@ -37,6 +58,22 @@ export const SettingsPage: React.FC = () => {
       setNotice('Session rotated cleanly. Previous bearer token is now invalid.');
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to rotate session.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleAddPasskey = async () => {
+    setBusy(true);
+    setError(null);
+    setNotice(null);
+    try {
+      await authService.addPasskey();
+      const updated = await authService.listCredentials();
+      setCredentials(updated);
+      setNotice('Additional passkey registered for your account.');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to register additional passkey.');
     } finally {
       setBusy(false);
     }
@@ -56,6 +93,8 @@ export const SettingsPage: React.FC = () => {
       setBusy(false);
     }
   };
+
+  const needsInitialSetup = mode === 'live' && !isAuthenticated && enrollmentStatus !== null && !enrollmentStatus.initialized;
 
   return (
     <div className="flex flex-col gap-space-8">
@@ -83,7 +122,7 @@ export const SettingsPage: React.FC = () => {
         </div>
         {gatewayHealth && (
           <p className="font-mono text-mono-sm text-on-surface-variant">
-            Gateway: {gatewayHealth.gateway_status} · DB: {gatewayHealth.database_status ?? '—'} · Worker: {gatewayHealth.worker_status ?? '—'}
+            Gateway: {gatewayHealth.gateway_status} · DB: {gatewayHealth.database_status ?? '—'} · Evidence: {gatewayHealth.evidence_store_status ?? '—'} · Worker: {gatewayHealth.worker_status ?? '—'}
           </p>
         )}
       </section>
@@ -93,7 +132,7 @@ export const SettingsPage: React.FC = () => {
         <div className="flex items-center justify-between gap-space-3">
           <h2 className="font-title text-title-lg text-on-surface">Account &amp; session</h2>
           <StatusBadge tone={isAuthenticated ? 'teal' : 'neutral'}>
-            {isAuthenticated ? 'Cookie-less Bearer session' : 'Not signed in'}
+            {isAuthenticated ? 'Cookie-less Bearer session' : needsInitialSetup ? 'Setup required' : 'Not signed in'}
           </StatusBadge>
         </div>
 
@@ -124,10 +163,21 @@ export const SettingsPage: React.FC = () => {
               </Button>
             </div>
           </>
+        ) : needsInitialSetup ? (
+          <div className="flex flex-wrap items-center justify-between gap-space-3">
+            <p className="font-body text-body-sm text-on-surface-variant">
+              No consumer account is enrolled on this gateway yet. Set up the initial account with a WebAuthn passkey to enable live sign-in and authenticated evidence exports.
+            </p>
+            <Link to="/auth?mode=setup">
+              <Button variant="primary">Set up initial account</Button>
+            </Link>
+          </div>
         ) : (
           <div className="flex flex-wrap items-center justify-between gap-space-3">
             <p className="font-body text-body-sm text-on-surface-variant">
-              Sign in with a WebAuthn passkey to manage live Missions and revoke assistant permissions.
+              {enrollmentStatus?.initialized
+                ? 'Initial account setup is complete and public registration is closed. Sign in with your registered passkey to manage Missions and export evidence.'
+                : 'Sign in with a WebAuthn passkey to manage live Missions and revoke assistant permissions.'}
             </p>
             <Link to="/auth">
               <Button variant="primary">Sign in with passkey</Button>
@@ -138,12 +188,19 @@ export const SettingsPage: React.FC = () => {
 
       {/* Passkeys */}
       <section className="bg-surface-container border border-outline-variant rounded-lg p-space-6 flex flex-col gap-space-4">
-        <h2 className="font-title text-title-lg text-on-surface">WebAuthn passkeys</h2>
+        <div className="flex flex-wrap items-center justify-between gap-space-3">
+          <h2 className="font-title text-title-lg text-on-surface">WebAuthn passkeys</h2>
+          {mode === 'live' && isAuthenticated && (
+            <Button variant="secondary" size="sm" disabled={busy} onClick={() => void handleAddPasskey()}>
+              Add passkey
+            </Button>
+          )}
+        </div>
         {credentials.length === 0 ? (
           <p className="font-body text-body-sm text-on-surface-variant">
             {mode === 'live' && isAuthenticated
               ? 'No passkeys returned for this session.'
-              : 'Sign in with live mode to list and revoke registered passkeys.'}
+              : 'Sign in with live mode to list, add, and revoke registered passkeys.'}
           </p>
         ) : (
           <ul className="divide-y divide-outline-variant">

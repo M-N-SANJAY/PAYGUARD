@@ -4,6 +4,7 @@ import userEvent from '@testing-library/user-event';
 import { MemoryRouter } from 'react-router-dom';
 import { AppProvider } from '../context/AppContext';
 import { AppRoutes } from '../App';
+import { setSessionToken } from '../services/apiClient';
 
 function renderAt(path: string, initialMode: 'dev_preview' | 'live' = 'dev_preview') {
   return render(
@@ -18,6 +19,7 @@ function renderAt(path: string, initialMode: 'dev_preview' | 'live' = 'dev_previ
 describe('PAYGUARD Consumer UI baseline', () => {
   beforeEach(() => {
     window.sessionStorage.clear();
+    setSessionToken(null);
     vi.restoreAllMocks();
     if (!URL.createObjectURL) {
       Object.defineProperty(URL, 'createObjectURL', {
@@ -105,53 +107,162 @@ describe('PAYGUARD Consumer UI baseline', () => {
     expect(screen.queryByRole('button', { name: /approve/i })).not.toBeInTheDocument();
   });
 
-  it('filters Activity and handles Export Evidence 501 honestly without fake checksums', async () => {
-    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValue(
-      new Response('not implemented', { status: 501 }),
-    );
+  it('warns and disables export in development fixture preview mode', async () => {
+    const fetchSpy = vi.spyOn(globalThis, 'fetch');
     const user = userEvent.setup();
-    renderAt('/activity');
+    renderAt('/activity', 'dev_preview');
 
-    await user.selectOptions(screen.getByLabelText(/Filter by payment outcome/i), 'blocked');
-    const listSection = screen.getByRole('region', { name: /Payment attempts/i });
-    expect(within(listSection).getByText('QuickMart Express')).toBeInTheDocument();
-    expect(within(listSection).queryByText('GreenLeaf Organics')).not.toBeInTheDocument();
-
-    await user.click(screen.getByRole('button', { name: /Export evidence/i }));
-    expect(screen.getByRole('dialog')).toBeInTheDocument();
-    expect(screen.getByText(/evidence-report\.pdf/i)).toBeInTheDocument();
-    await user.click(screen.getByRole('button', { name: /Prepare evidence package/i }));
-
-    expect(await screen.findByText(/Backend export endpoint not available/i)).toBeInTheDocument();
-    expect(screen.queryByText(/Download ZIP package/i)).not.toBeInTheDocument();
-    expect(fetchSpy).toHaveBeenCalledWith('/v1/evidence/export', expect.objectContaining({ method: 'POST' }));
+    await user.click(screen.getByRole('button', { name: /Export Activity/i }));
+    const dialog = screen.getByRole('dialog');
+    expect(within(dialog).getByText(/Development fixture preview cannot be exported/i)).toBeInTheDocument();
+    expect(within(dialog).getByRole('button', { name: /Prepare evidence export/i })).toBeDisabled();
+    expect(fetchSpy).not.toHaveBeenCalled();
   });
 
-  it('supports successful server ZIP response in Export Evidence modal', async () => {
-    const zipBytes = new Uint8Array([0x50, 0x4b, 0x03, 0x04, 0x00]);
-    vi.spyOn(globalThis, 'fetch').mockResolvedValue(
-      new Response(zipBytes, {
+  it('handles Export Activity 501 EVIDENCE_STORE_UNCONFIGURED honestly in live mode without fake checksums', async () => {
+    window.sessionStorage.setItem('payguard_session_token', 'pg_sess_live_test');
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.includes('/v1/auth/session')) {
+        return new Response(
+          JSON.stringify({
+            session_id: 'sess-live-1',
+            user_id: 'user-1',
+            username: 'owner@payguard.dev',
+            display_name: 'Primary Owner',
+            auth_method: 'WEBAUTHN_PASSKEY',
+            created_at: '2026-12-30T10:00:00Z',
+            expires_at: '2026-12-30T10:10:00Z',
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url.includes('/v1/evidence/export')) {
+        return new Response(
+          JSON.stringify({
+            error_code: 'EVIDENCE_STORE_UNCONFIGURED',
+            message: 'no durable evidence store is configured on this gateway',
+          }),
+          { status: 501, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      return new Response(JSON.stringify({ missions: [], gateway_status: 'ok' }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    });
+
+    const user = userEvent.setup();
+    renderAt('/activity', 'live');
+    await waitFor(() => {
+      expect(fetchSpy).toHaveBeenCalledWith(expect.stringContaining('/v1/auth/session'), expect.anything());
+    });
+
+    await user.click(screen.getByRole('button', { name: /Export Activity/i }));
+    const dialog = screen.getByRole('dialog');
+    expect(within(dialog).getByRole('heading', { name: /Export payment evidence/i })).toBeInTheDocument();
+
+    await user.click(within(dialog).getByRole('button', { name: /Prepare evidence export/i }));
+    expect(await screen.findByText(/Evidence store unavailable/i)).toBeInTheDocument();
+    expect(screen.getByText(/no durable evidence store is configured on this gateway/i)).toBeInTheDocument();
+    expect(screen.queryByText(/Download JSON evidence/i)).not.toBeInTheDocument();
+  });
+
+  it('supports live bulk NDJSON, single JSON partial, and empty 204 export states', async () => {
+    window.sessionStorage.setItem('payguard_session_token', 'pg_sess_live_test');
+    let resolveExport!: (res: Response) => void;
+    const pendingExport = new Promise<Response>((res) => {
+      resolveExport = res;
+    });
+
+    let exportCallCount = 0;
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.includes('/v1/auth/session')) {
+        return new Response(
+          JSON.stringify({
+            session_id: 'sess-live-2',
+            user_id: 'user-1',
+            username: 'owner@payguard.dev',
+            display_name: 'Primary Owner',
+            auth_method: 'WEBAUTHN_PASSKEY',
+            created_at: '2026-12-30T10:00:00Z',
+            expires_at: '2026-12-30T10:10:00Z',
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url.includes('/v1/evidence/export') && url.includes('dry_run=true')) {
+        return new Response(
+          JSON.stringify({
+            schema_version: 'payguard.vpeb.v1',
+            record_count: 2,
+            format: 'ndjson',
+            completeness_summary: 'COMPLETE',
+            missing_categories: [],
+            signing_status: 'HASH_ONLY',
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url.includes('/v1/evidence/export')) {
+        exportCallCount += 1;
+        if (exportCallCount === 1) return pendingExport;
+        return new Response(null, { status: 204 });
+      }
+      return new Response(JSON.stringify({ missions: [], gateway_status: 'ok' }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    });
+
+    const user = userEvent.setup();
+    renderAt('/activity', 'live');
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: /Export Activity/i })).toBeInTheDocument();
+    });
+
+    // Open and close panel
+    await user.click(screen.getByRole('button', { name: /Export Activity/i }));
+    expect(screen.getByRole('dialog')).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: /Close export panel/i }));
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+
+    // Preparing -> ready NDJSON export
+    await user.click(screen.getByRole('button', { name: /Export Activity/i }));
+    const dialog = screen.getByRole('dialog');
+    await waitFor(() => {
+      expect(within(dialog).getByText(/2 records · NDJSON/i)).toBeInTheDocument();
+    });
+    await user.click(within(dialog).getByRole('button', { name: /Prepare evidence export/i }));
+    expect(within(dialog).getByText(/Preparing verifiable evidence export/i)).toBeInTheDocument();
+
+    resolveExport(
+      new Response('{"schema_version":"payguard.vpeb.v1"}\n{"schema_version":"payguard.vpeb.v1"}\n', {
         status: 200,
         headers: {
-          'Content-Type': 'application/zip',
-          'Content-Disposition': 'attachment; filename="payguard-evidence-test.zip"',
-          'X-Payguard-Record-Count': '4',
+          'Content-Type': 'application/x-ndjson',
+          'Content-Disposition': 'attachment; filename="PAYGUARD_EVIDENCE_20261201_20261230.ndjson"',
+          'X-Payguard-Export-Format': 'ndjson',
+          'X-Payguard-Record-Count': '2',
+          'X-Payguard-Completeness-Summary': 'COMPLETE',
+          'X-Payguard-Signing-Status': 'HASH_ONLY',
         },
       }),
     );
-    const user = userEvent.setup();
-    renderAt('/activity');
-
-    await user.click(screen.getByRole('button', { name: /Export evidence/i }));
-    await user.click(screen.getByRole('button', { name: /Prepare evidence package/i }));
 
     await waitFor(() => {
-      expect(screen.getByText(/Evidence package ready/i)).toBeInTheDocument();
+      expect(screen.getByText(/Evidence export ready/i)).toBeInTheDocument();
     });
-    expect(screen.getByRole('link', { name: /Download ZIP package/i })).toHaveAttribute(
+    expect(screen.getByRole('link', { name: /Download NDJSON evidence/i })).toHaveAttribute(
       'download',
-      'payguard-evidence-test.zip',
+      'PAYGUARD_EVIDENCE_20261201_20261230.ndjson',
     );
+
+    // Switch scope -> empty 204 state
+    await user.click(within(dialog).getByLabelText(/Current filtered Activity/i));
+    await user.click(within(dialog).getByRole('button', { name: /Prepare evidence export/i }));
+    expect(await within(dialog).findByText(/No matching records/i)).toBeInTheDocument();
   });
 
   it('renders Transaction Detail 4-stage permit lifecycle accurately', () => {
@@ -176,5 +287,112 @@ describe('PAYGUARD Consumer UI baseline', () => {
       expect(screen.getByRole('heading', { name: heading })).toBeInTheDocument();
       unmount();
     }
+  });
+
+  it('shows Set up initial account on Settings when uninitialized and Sign in when initialized', async () => {
+    window.localStorage?.clear();
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.includes('/v1/auth/enrollment/status')) {
+        return new Response(
+          JSON.stringify({ initialized: false, registration_open: true, rp_id: 'localhost' }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      return new Response(JSON.stringify({}), { status: 404, headers: { 'Content-Type': 'application/json' } });
+    });
+
+    const first = renderAt('/settings', 'live');
+    expect(await screen.findByRole('button', { name: /Set up initial account/i })).toBeInTheDocument();
+    expect(window.localStorage?.length ?? 0).toBe(0);
+    first.unmount();
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.includes('/v1/auth/enrollment/status')) {
+        return new Response(
+          JSON.stringify({ initialized: true, registration_open: false, rp_id: 'localhost' }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      return new Response(JSON.stringify({}), { status: 404, headers: { 'Content-Type': 'application/json' } });
+    });
+
+    renderAt('/settings', 'live');
+    expect(await screen.findByRole('button', { name: /Sign in with passkey/i })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /Set up initial account/i })).not.toBeInTheDocument();
+    expect(window.localStorage?.length ?? 0).toBe(0);
+  });
+
+  it('defaults AuthPage to initial setup when open and locks registration when initialized', async () => {
+    vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
+      new Response(JSON.stringify({ initialized: false, registration_open: true, rp_id: 'localhost' }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      }),
+    );
+    const first = renderAt('/auth', 'live');
+    expect(await screen.findByRole('heading', { name: /Set up PAYGUARD account/i })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Create initial account & passkey/i })).toBeInTheDocument();
+    first.unmount();
+
+    vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
+      new Response(JSON.stringify({ initialized: true, registration_open: false, rp_id: 'localhost' }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      }),
+    );
+    renderAt('/auth?mode=setup', 'live');
+    expect(await screen.findByText(/Public registration is disabled/i)).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /Initial account setup/i })).not.toBeInTheDocument();
+    expect(screen.queryByLabelText(/Display name/i)).not.toBeInTheDocument();
+  });
+
+  it('restores both session and user identity on reload and exposes Add passkey in Settings', async () => {
+    window.localStorage?.clear();
+    window.sessionStorage.setItem('payguard_session_token', 'pg_sess_restored');
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.includes('/v1/auth/session')) {
+        return new Response(
+          JSON.stringify({
+            session_id: 'sess-restored-1',
+            user_id: 'user-1',
+            username: 'owner@payguard.dev',
+            display_name: 'Primary Owner',
+            auth_method: 'WEBAUTHN_PASSKEY',
+            created_at: '2026-12-30T10:00:00Z',
+            expires_at: '2026-12-30T10:10:00Z',
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url.includes('/v1/auth/webauthn/credentials')) {
+        return new Response(
+          JSON.stringify({
+            credentials: [
+              { id: 'cred-1', user_id: 'user-1', created_at: '2026-12-30T09:00:00Z' },
+            ],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url.includes('/v1/missions')) {
+        return new Response(JSON.stringify({ missions: [] }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      return new Response(JSON.stringify({ gateway_status: 'ok' }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    });
+
+    renderAt('/settings', 'live');
+    expect(await screen.findByText(/Primary Owner \(owner@payguard.dev\)/)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Add passkey/i })).toBeInTheDocument();
+    expect(window.localStorage?.length ?? 0).toBe(0);
   });
 });

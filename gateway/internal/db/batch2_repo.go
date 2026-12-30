@@ -854,20 +854,22 @@ func abortIssuedPermitsForMissionTx(ctx context.Context, tx pgx.Tx, missionID st
 		UPDATE permits
 		SET state = 'ABORTED_ON_REVOCATION', updated_at = $2
 		WHERE mission_id = $1 AND state = 'ISSUED'
-		RETURNING attempt_id::text, authorized_amount_paise, authorized_quantity
+		RETURNING attempt_id::text, tx_id, permit_id, authorized_amount_paise, authorized_quantity
 	`, missionID, now.UTC())
 	if err != nil {
 		return 0, 0, err
 	}
-	type aborted struct {
+		type aborted struct {
 		attemptID string
+		txID      string
+		permitID  string
 		amount    int64
 		qty       int32
 	}
 	var list []aborted
 	for rows.Next() {
 		var a aborted
-		if err := rows.Scan(&a.attemptID, &a.amount, &a.qty); err != nil {
+		if err := rows.Scan(&a.attemptID, &a.txID, &a.permitID, &a.amount, &a.qty); err != nil {
 			rows.Close()
 			return 0, 0, err
 		}
@@ -884,6 +886,17 @@ func abortIssuedPermitsForMissionTx(ctx context.Context, tx pgx.Tx, missionID st
 			UPDATE payment_attempts SET state = 'ABORTED', updated_at = $2
 			WHERE attempt_id = $1 AND state = 'HELD'
 		`, a.attemptID, now.UTC()); err != nil {
+			return 0, 0, err
+		}
+		pid := a.permitID
+		if err := appendEvidenceEventTx(ctx, tx, a.attemptID, a.txID, &pid,
+			"permit_aborted:"+a.permitID, "PERMIT_ABORTED", "GO_GATEWAY",
+			now.UTC(), now.UTC(), map[string]any{
+				"permit_id":     a.permitID,
+				"permit_state":  lifecycle.PermitAbortedOnRevocation,
+				"attempt_state": lifecycle.AttemptAborted,
+				"reason":        "MISSION_MODIFIED_OR_REVOKED",
+			}); err != nil {
 			return 0, 0, err
 		}
 		totalPaise += a.amount
@@ -1589,6 +1602,43 @@ func (r *PostgresRepository) AuthorizeWithRustTx(
 		aidPtr = &aid
 		mid := mView.MissionID
 		midPtr = &mid
+		pID := permitIDPtr(out.Response.Permit)
+		if err := saveEvidenceSnapshotTx(ctx, tx, attemptID, req.TxID, pID, mView.OwnerUserID, mView.MissionID, mView.CurrentVersion, agentID, req.MerchantID, out.EvidenceSnapshot, ts); err != nil {
+			return nil, err
+		}
+		if err := appendEvidenceEventTx(ctx, tx, attemptID, req.TxID, pID,
+			"auth_eval:"+attemptID, "AUTHORIZATION_EVALUATED", "RUST_CORE",
+			ts, ts, map[string]any{
+				"decision":      out.Response.Decision,
+				"reason_codes":  out.Response.ReasonCodes,
+				"attempt_state": attemptState,
+				"amount_minor":  req.PriceBreakdown.FinalPayablePaise,
+				"currency":      req.Currency,
+				"ap2_verified":  out.Response.AP2Verified,
+			}); err != nil {
+			return nil, err
+		}
+		if out.ApprovalConsumed && req.ApprovalToken != nil && *req.ApprovalToken != "" {
+			if err := appendEvidenceEventTx(ctx, tx, attemptID, req.TxID, pID,
+				"approval_consumed:"+*req.ApprovalToken, "USER_APPROVAL_CONSUMED", "GO_GATEWAY",
+				ts, ts, map[string]any{
+					"approval_id": *req.ApprovalToken,
+				}); err != nil {
+				return nil, err
+			}
+		}
+		if attemptState == lifecycle.AttemptHeld && out.Response.Permit != nil {
+			if err := appendEvidenceEventTx(ctx, tx, attemptID, req.TxID, pID,
+				"permit_issued:"+out.Response.Permit.PermitID, "PERMIT_ISSUED", "RUST_CORE",
+				time.Unix(out.Response.Permit.IssuedAtUnixTS, 0).UTC(), ts, map[string]any{
+					"permit_id":     out.Response.Permit.PermitID,
+					"permit_state":  lifecycle.PermitIssued,
+					"attempt_state": lifecycle.AttemptHeld,
+					"expires_at":    time.Unix(out.Response.Permit.ExpiresAtUnixTS, 0).UTC().Format(time.RFC3339),
+				}); err != nil {
+				return nil, err
+			}
+		}
 	}
 	seq, err := appendChainedAuditEventTx(ctx, tx, AuditEventInput{
 		EventType:   "PAYMENT_AUTHORIZE_" + out.Response.Decision,
@@ -1742,6 +1792,21 @@ func (r *PostgresRepository) PrepareDispatchTx(
 		`, missionID, pAmount, pQty, ts); err != nil {
 			return nil, err
 		}
+		pid := permitID
+		evType := "DISPATCH_ABORTED"
+		if newPmtState == lifecycle.PermitExpired {
+			evType = "PERMIT_EXPIRED"
+		}
+		if err := appendEvidenceEventTx(ctx, tx, attemptID, txID, &pid,
+			"dispatch_abort:"+permitID+":"+reason, evType, "GO_GATEWAY",
+			ts, ts, map[string]any{
+				"permit_id":     permitID,
+				"permit_state":  newPmtState,
+				"attempt_state": newAttState,
+				"reason_code":   reason,
+			}); err != nil {
+			return nil, err
+		}
 		if _, err := appendChainedAuditEventTx(ctx, tx, AuditEventInput{
 			EventType:   "PAYMENT_DISPATCH_ABORTED",
 			ActorType:   "AGENT",
@@ -1825,6 +1890,18 @@ func (r *PostgresRepository) PrepareDispatchTx(
 	`, permitID, ts); err != nil {
 		return nil, err
 	}
+	pidSent := permitID
+	if err := appendEvidenceEventTx(ctx, tx, attemptID, txID, &pidSent,
+		"sent_to_provider:"+permitID, "SENT_TO_PROVIDER", "GO_GATEWAY",
+		ts, ts, map[string]any{
+			"permit_id":                permitID,
+			"permit_state":             lifecycle.PermitSentToProvider,
+			"attempt_state":            lifecycle.AttemptSent,
+			"provider_idempotency_key": provIdemKey,
+			"amount_minor":             pAmount,
+		}); err != nil {
+		return nil, err
+	}
 	if _, err := appendChainedAuditEventTx(ctx, tx, AuditEventInput{
 		EventType: "PAYMENT_DISPATCH_SENT",
 		ActorType: "AGENT",
@@ -1884,6 +1961,17 @@ func (r *PostgresRepository) RecordDispatchOutcomeTx(ctx context.Context, prep *
 		if _, err := tx.Exec(ctx, "UPDATE permits SET state = 'UNKNOWN_IN_DOUBT', retry_prohibited = TRUE, updated_at = $2 WHERE permit_id = $1", prep.PermitID, ts); err != nil {
 			return "", "", "", false, err
 		}
+		pidUnk := prep.PermitID
+		if err := appendEvidenceEventTx(ctx, tx, prep.AttemptID, prep.TxID, &pidUnk,
+			"provider_unknown:"+prep.PermitID, "PROVIDER_UNKNOWN", "PROVIDER",
+			ts, ts, map[string]any{
+				"permit_id":     prep.PermitID,
+				"permit_state":  lifecycle.PermitUnknownInDoubt,
+				"attempt_state": lifecycle.AttemptUnknown,
+				"reason_code":   "PROVIDER_TIMEOUT_UNKNOWN_STATE",
+			}); err != nil {
+			return "", "", "", false, err
+		}
 		if _, err := appendChainedAuditEventTx(ctx, tx, AuditEventInput{
 			EventType:   "PAYMENT_DISPATCH_UNKNOWN",
 			ActorType:   "SYSTEM",
@@ -1903,6 +1991,17 @@ func (r *PostgresRepository) RecordDispatchOutcomeTx(ctx context.Context, prep *
 			return "", "", "", false, err
 		}
 		if _, err := tx.Exec(ctx, "UPDATE permits SET state = 'AUTHORIZED_AT_PROVIDER', provider_ref = $2, retry_prohibited = FALSE, updated_at = $3 WHERE permit_id = $1", prep.PermitID, res.ProviderRef, ts); err != nil {
+			return "", "", "", false, err
+		}
+		pidAuth := prep.PermitID
+		if err := appendEvidenceEventTx(ctx, tx, prep.AttemptID, prep.TxID, &pidAuth,
+			"provider_authorized:"+prep.PermitID, "AUTHORIZED_AT_PROVIDER", "PROVIDER",
+			ts, ts, map[string]any{
+				"permit_id":     prep.PermitID,
+				"permit_state":  lifecycle.PermitAuthorizedAtProvider,
+				"attempt_state": lifecycle.AttemptProviderAuthorized,
+				"provider_ref":  res.ProviderRef,
+			}); err != nil {
 			return "", "", "", false, err
 		}
 		if _, err := appendChainedAuditEventTx(ctx, tx, AuditEventInput{
@@ -1934,6 +2033,17 @@ func (r *PostgresRepository) RecordDispatchOutcomeTx(ctx context.Context, prep *
 		    updated_at = $4
 		WHERE mission_id = $1
 	`, prep.MissionID, prep.AmountPaise, qty, ts); err != nil {
+		return "", "", "", false, err
+	}
+	pidDec := prep.PermitID
+	if err := appendEvidenceEventTx(ctx, tx, prep.AttemptID, prep.TxID, &pidDec,
+		"provider_declined:"+prep.PermitID, "PROVIDER_DECLINED", "PROVIDER",
+		ts, ts, map[string]any{
+			"permit_id":     prep.PermitID,
+			"permit_state":  lifecycle.PermitProviderDeclined,
+			"attempt_state": lifecycle.AttemptFailed,
+			"provider_code": res.Code,
+		}); err != nil {
 		return "", "", "", false, err
 	}
 	if _, err := appendChainedAuditEventTx(ctx, tx, AuditEventInput{
@@ -2047,6 +2157,16 @@ func (r *PostgresRepository) PrepareCaptureTx(
 		if _, err := tx.Exec(ctx, "UPDATE missions SET held_paise = GREATEST(held_paise - $2, 0), qty_held = GREATEST(qty_held - $3, 0), updated_at = $4 WHERE mission_id = $1", missionID, amount, qty, ts); err != nil {
 			return nil, err
 		}
+		pidExp := permitID
+		if err := appendEvidenceEventTx(ctx, tx, attemptID, txID, &pidExp,
+			"permit_expired_capture:"+permitID, "PERMIT_EXPIRED", "GO_GATEWAY",
+			ts, ts, map[string]any{
+				"permit_id":     permitID,
+				"permit_state":  lifecycle.PermitExpired,
+				"attempt_state": lifecycle.AttemptExpired,
+			}); err != nil {
+			return nil, err
+		}
 		if _, err := appendChainedAuditEventTx(ctx, tx, AuditEventInput{
 			EventType:   "PAYMENT_CAPTURE_EXPIRED",
 			ActorType:   "SYSTEM",
@@ -2104,6 +2224,17 @@ func (r *PostgresRepository) PrepareCaptureTx(
 		return nil, err
 	}
 	if _, err := tx.Exec(ctx, "UPDATE permits SET state = 'CAPTURE_PENDING', retry_prohibited = TRUE, updated_at = $2 WHERE permit_id = $1", permitID, ts); err != nil {
+		return nil, err
+	}
+	pidCapSent := permitID
+	if err := appendEvidenceEventTx(ctx, tx, attemptID, txID, &pidCapSent,
+		"capture_sent:"+permitID, "CAPTURE_SENT", "GO_GATEWAY",
+		ts, ts, map[string]any{
+			"permit_id":               permitID,
+			"permit_state":            lifecycle.PermitCapturePending,
+			"attempt_state":           lifecycle.AttemptCaptureSent,
+			"capture_idempotency_key": capIdemKey,
+		}); err != nil {
 		return nil, err
 	}
 	if _, err := appendChainedAuditEventTx(ctx, tx, AuditEventInput{
@@ -2183,6 +2314,16 @@ func (r *PostgresRepository) RecordCaptureOutcomeTx(ctx context.Context, prep *P
 		if _, err := tx.Exec(ctx, "UPDATE permits SET state = 'UNKNOWN_IN_DOUBT', retry_prohibited = TRUE, updated_at = $2 WHERE permit_id = $1", prep.PermitID, ts); err != nil {
 			return "", "", "", err
 		}
+		pidCapUnk := prep.PermitID
+		if err := appendEvidenceEventTx(ctx, tx, prep.AttemptID, prep.TxID, &pidCapUnk,
+			"capture_unknown:"+prep.PermitID, "CAPTURE_UNKNOWN", "PROVIDER",
+			ts, ts, map[string]any{
+				"permit_id":     prep.PermitID,
+				"permit_state":  lifecycle.PermitUnknownInDoubt,
+				"attempt_state": lifecycle.AttemptUnknown,
+			}); err != nil {
+			return "", "", "", err
+		}
 		if _, err := appendChainedAuditEventTx(ctx, tx, AuditEventInput{
 			EventType:   "PAYMENT_CAPTURE_UNKNOWN",
 			ActorType:   "SYSTEM",
@@ -2208,6 +2349,19 @@ func (r *PostgresRepository) RecordCaptureOutcomeTx(ctx context.Context, prep *P
 		if err != nil {
 			return "", "", "", err
 		}
+		pidCap := prep.PermitID
+		if err := appendEvidenceEventTx(ctx, tx, prep.AttemptID, prep.TxID, &pidCap,
+			"captured:"+prep.PermitID, "CAPTURED", "PROVIDER",
+			ts, ts, map[string]any{
+				"permit_id":       prep.PermitID,
+				"permit_state":    lifecycle.PermitCaptured,
+				"attempt_state":   lifecycle.AttemptSucceeded,
+				"capture_ref":     res.CaptureRef,
+				"amount_minor":    prep.AmountPaise,
+				"mission_used_up": exhausted,
+			}); err != nil {
+			return "", "", "", err
+		}
 		if _, err := appendChainedAuditEventTx(ctx, tx, AuditEventInput{
 			EventType: "PAYMENT_CAPTURED",
 			ActorType: "SYSTEM",
@@ -2228,6 +2382,17 @@ func (r *PostgresRepository) RecordCaptureOutcomeTx(ctx context.Context, prep *P
 		return "", "", "", err
 	}
 	if _, err := tx.Exec(ctx, "UPDATE missions SET held_paise = GREATEST(held_paise - $2, 0), qty_held = GREATEST(qty_held - $3, 0), updated_at = $4 WHERE mission_id = $1", prep.MissionID, prep.AmountPaise, prep.Quantity, ts); err != nil {
+		return "", "", "", err
+	}
+	pidCapDec := prep.PermitID
+	if err := appendEvidenceEventTx(ctx, tx, prep.AttemptID, prep.TxID, &pidCapDec,
+		"capture_declined:"+prep.PermitID, "CAPTURE_DECLINED", "PROVIDER",
+		ts, ts, map[string]any{
+			"permit_id":     prep.PermitID,
+			"permit_state":  lifecycle.PermitProviderDeclined,
+			"attempt_state": lifecycle.AttemptFailed,
+			"provider_code": res.Code,
+		}); err != nil {
 		return "", "", "", err
 	}
 	if _, err := appendChainedAuditEventTx(ctx, tx, AuditEventInput{
@@ -2314,7 +2479,7 @@ func (r *PostgresRepository) ExpireStaleHeldAttemptsTx(ctx context.Context, now 
 	ts := now.UTC()
 
 	rows, err := tx.Query(ctx, `
-		SELECT a.attempt_id::text, a.mission_id, p.permit_id, a.amount_paise, a.quantity
+		SELECT a.attempt_id::text, a.tx_id, a.mission_id, p.permit_id, a.amount_paise, a.quantity
 		FROM payment_attempts a
 		JOIN permits p ON p.attempt_id = a.attempt_id
 		WHERE a.state = 'HELD' AND p.state = 'ISSUED' AND p.expires_at <= $1
@@ -2326,14 +2491,14 @@ func (r *PostgresRepository) ExpireStaleHeldAttemptsTx(ctx context.Context, now 
 		return 0, err
 	}
 	type staleItem struct {
-		attemptID, missionID, permitID string
-		amount                         int64
-		qty                            int32
+		attemptID, txID, missionID, permitID string
+		amount                               int64
+		qty                                  int32
 	}
 	var items []staleItem
 	for rows.Next() {
 		var it staleItem
-		if err := rows.Scan(&it.attemptID, &it.missionID, &it.permitID, &it.amount, &it.qty); err != nil {
+		if err := rows.Scan(&it.attemptID, &it.txID, &it.missionID, &it.permitID, &it.amount, &it.qty); err != nil {
 			rows.Close()
 			return 0, err
 		}
@@ -2351,6 +2516,16 @@ func (r *PostgresRepository) ExpireStaleHeldAttemptsTx(ctx context.Context, now 
 			return 0, err
 		}
 		if _, err := tx.Exec(ctx, "UPDATE missions SET held_paise = GREATEST(held_paise - $2, 0), qty_held = GREATEST(qty_held - $3, 0), updated_at = $4 WHERE mission_id = $1", it.missionID, it.amount, it.qty, ts); err != nil {
+			return 0, err
+		}
+		pidStale := it.permitID
+		if err := appendEvidenceEventTx(ctx, tx, it.attemptID, it.txID, &pidStale,
+			"permit_expired_recovery:"+it.permitID, "PERMIT_EXPIRED", "RECOVERY_WORKER",
+			ts, ts, map[string]any{
+				"permit_id":     it.permitID,
+				"permit_state":  lifecycle.PermitExpired,
+				"attempt_state": lifecycle.AttemptExpired,
+			}); err != nil {
 			return 0, err
 		}
 		if _, err := appendChainedAuditEventTx(ctx, tx, AuditEventInput{
@@ -2474,6 +2649,17 @@ func (r *PostgresRepository) ApplyReconciliationOutcomeTx(ctx context.Context, w
 		if _, err := tx.Exec(ctx, "UPDATE permits SET state = 'UNKNOWN_IN_DOUBT', retry_prohibited = TRUE, updated_at = $2 WHERE permit_id = $1", attempt.PermitID, ts); err != nil {
 			return "", err
 		}
+		pidRU := attempt.PermitID
+		if err := appendEvidenceEventTx(ctx, tx, attempt.AttemptID, attempt.TxID, &pidRU,
+			"reconcile_still_unknown:"+attempt.PermitID+":"+ts.Format(time.RFC3339Nano), "RECONCILE_STILL_UNKNOWN", "RECOVERY_WORKER",
+			ts, ts, map[string]any{
+				"permit_id":     attempt.PermitID,
+				"permit_state":  lifecycle.PermitUnknownInDoubt,
+				"attempt_state": lifecycle.AttemptUnknown,
+				"status":        status.Status,
+			}); err != nil {
+			return "", err
+		}
 		if _, err := appendChainedAuditEventTx(ctx, tx, AuditEventInput{
 			EventType:   "RECONCILE_STILL_UNKNOWN",
 			ActorType:   "RECOVERY_WORKER",
@@ -2501,6 +2687,19 @@ func (r *PostgresRepository) ApplyReconciliationOutcomeTx(ctx context.Context, w
 		if err != nil {
 			return "", err
 		}
+		pidRC := attempt.PermitID
+		if err := appendEvidenceEventTx(ctx, tx, attempt.AttemptID, attempt.TxID, &pidRC,
+			"captured:"+attempt.PermitID, "CAPTURED", "RECOVERY_WORKER",
+			ts, ts, map[string]any{
+				"permit_id":       attempt.PermitID,
+				"permit_state":    lifecycle.PermitCaptured,
+				"attempt_state":   lifecycle.AttemptSucceeded,
+				"provider_ref":    status.ProviderRef,
+				"capture_ref":     status.CaptureRef,
+				"mission_used_up": exhausted,
+			}); err != nil {
+			return "", err
+		}
 		if _, err := appendChainedAuditEventTx(ctx, tx, AuditEventInput{
 			EventType: "RECONCILE_RESOLVED_CAPTURED",
 			ActorType: "RECOVERY_WORKER",
@@ -2519,6 +2718,17 @@ func (r *PostgresRepository) ApplyReconciliationOutcomeTx(ctx context.Context, w
 			return "", err
 		}
 		if _, err := tx.Exec(ctx, "UPDATE permits SET state = 'AUTHORIZED_AT_PROVIDER', provider_ref = COALESCE(NULLIF($2,''), provider_ref), retry_prohibited = FALSE, updated_at = $3 WHERE permit_id = $1", attempt.PermitID, status.ProviderRef, ts); err != nil {
+			return "", err
+		}
+		pidRA := attempt.PermitID
+		if err := appendEvidenceEventTx(ctx, tx, attempt.AttemptID, attempt.TxID, &pidRA,
+			"provider_authorized:"+attempt.PermitID, "AUTHORIZED_AT_PROVIDER", "RECOVERY_WORKER",
+			ts, ts, map[string]any{
+				"permit_id":     attempt.PermitID,
+				"permit_state":  lifecycle.PermitAuthorizedAtProvider,
+				"attempt_state": lifecycle.AttemptProviderAuthorized,
+				"provider_ref":  status.ProviderRef,
+			}); err != nil {
 			return "", err
 		}
 		if _, err := appendChainedAuditEventTx(ctx, tx, AuditEventInput{
@@ -2542,6 +2752,17 @@ func (r *PostgresRepository) ApplyReconciliationOutcomeTx(ctx context.Context, w
 			return "", err
 		}
 		if _, err := tx.Exec(ctx, "UPDATE missions SET held_paise = GREATEST(held_paise - $2, 0), qty_held = GREATEST(qty_held - $3, 0), updated_at = $4 WHERE mission_id = $1", attempt.MissionID, attempt.AmountPaise, attempt.Quantity, ts); err != nil {
+			return "", err
+		}
+		pidRF := attempt.PermitID
+		if err := appendEvidenceEventTx(ctx, tx, attempt.AttemptID, attempt.TxID, &pidRF,
+			"provider_declined:"+attempt.PermitID, "PROVIDER_DECLINED", "RECOVERY_WORKER",
+			ts, ts, map[string]any{
+				"permit_id":     attempt.PermitID,
+				"permit_state":  lifecycle.PermitProviderDeclined,
+				"attempt_state": lifecycle.AttemptFailed,
+				"provider_code": status.Code,
+			}); err != nil {
 			return "", err
 		}
 		if _, err := appendChainedAuditEventTx(ctx, tx, AuditEventInput{

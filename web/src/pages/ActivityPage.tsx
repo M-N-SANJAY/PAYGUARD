@@ -1,6 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
-import { Search, FileArchive, ChevronRight } from 'lucide-react';
+import { Search, Download, ChevronRight } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import { paymentService } from '../services/paymentService';
 import { PageHeader } from '../components/ui/PageHeader';
@@ -21,7 +21,7 @@ function daysAgoIsoDate(days: number): string {
 }
 
 export const ActivityPage: React.FC = () => {
-  const { activity, mode, addLookedUpActivity } = useApp();
+  const { activity, mode, isAuthenticated, addLookedUpActivity } = useApp();
   const navigate = useNavigate();
 
   const [search, setSearch] = useState('');
@@ -86,8 +86,8 @@ export const ActivityPage: React.FC = () => {
         description="Recorded AI-initiated payment attempts across your Missions and assistants."
         actions={
           <Button variant="secondary" onClick={() => setExportOpen(true)}>
-            <FileArchive className="w-4 h-4 text-primary" aria-hidden="true" />
-            <span>Export evidence</span>
+            <Download className="w-4 h-4 text-primary" aria-hidden="true" />
+            <span>Export Activity</span>
           </Button>
         }
       />
@@ -274,8 +274,12 @@ export const ActivityPage: React.FC = () => {
 
       <ExportEvidenceModal
         open={exportOpen}
+        mode={mode}
+        isAuthenticated={isAuthenticated}
         defaultFromDate={fromDate}
         defaultToDate={toDate}
+        availableRecords={activity}
+        filteredRecords={filtered}
         filters={{
           search,
           merchant: merchantFilter,

@@ -15,7 +15,8 @@ use payguard_core::fixtures::{
 use payguard_core::money::format_minor_units;
 use payguard_core::{
     format_utc_timestamp, run_all_security_tests, run_security_test_group, trusted_system_unix_ts,
-    AuthorizationRequest, AuthorizationResponse, TestGroup, AP2_CONTRACT_VERSION,
+    verify_vpeb_json, verify_vpeb_ndjson, AuthorizationRequest, AuthorizationResponse, CheckStatus,
+    TestGroup, AP2_CONTRACT_VERSION,
 };
 
 #[derive(Parser)]
@@ -84,6 +85,29 @@ enum Commands {
         /// Optional path to trusted_merchants.json containing public EC P-256 trust anchors.
         #[arg(long)]
         trusted_merchants_file: Option<PathBuf>,
+    },
+
+    /// Verify a portable PAYGUARD Verifiable Payment Evidence Bundle (JSON or NDJSON).
+    Evidence {
+        #[command(subcommand)]
+        action: EvidenceAction,
+    },
+}
+
+#[derive(Subcommand)]
+enum EvidenceAction {
+    /// Verify schema, RFC 8785 digest, AP2 artifact hashes, event chain, and optional signature.
+    Verify {
+        /// Path to a single VPEB JSON file or multi-record NDJSON file.
+        file: PathBuf,
+
+        /// Optional trusted Ed25519 public key (64-char hex) for signature verification.
+        #[arg(long)]
+        public_key: Option<String>,
+
+        /// Output machine-readable JSON verification report(s).
+        #[arg(long)]
+        json: bool,
     },
 }
 
@@ -388,6 +412,108 @@ fn main() -> ExitCode {
         } => {
             let root = workspace_root.unwrap_or_else(find_workspace_root);
             worker::run_worker(root, provider_mode, trusted_merchants_file)
+        }
+        Commands::Evidence {
+            action:
+                EvidenceAction::Verify {
+                    file,
+                    public_key,
+                    json,
+                },
+        } => {
+            let raw = match std::fs::read_to_string(&file) {
+                Ok(s) => s,
+                Err(err) => {
+                    eprintln!("Error: failed to read '{}': {err}", file.display());
+                    return ExitCode::from(2);
+                }
+            };
+            let ext_is_ndjson = file
+                .extension()
+                .and_then(|e| e.to_str())
+                .map(|e| e.eq_ignore_ascii_case("ndjson"))
+                .unwrap_or(false);
+            let trimmed = raw.trim();
+            let non_empty_lines = trimmed.lines().filter(|l| !l.trim().is_empty()).count();
+            let is_ndjson = ext_is_ndjson || (non_empty_lines > 1 && !trimmed.starts_with("{\n") && !trimmed.starts_with("{\r\n"));
+
+            let reports = if is_ndjson {
+                verify_vpeb_ndjson(&raw, public_key.as_deref())
+            } else {
+                vec![verify_vpeb_json(&raw, public_key.as_deref())]
+            };
+
+            let all_valid = !reports.is_empty() && reports.iter().all(|r| r.valid);
+            if json {
+                if is_ndjson {
+                    println!(
+                        "{}",
+                        serde_json::to_string_pretty(&reports).expect("reports serialize")
+                    );
+                } else {
+                    println!(
+                        "{}",
+                        serde_json::to_string_pretty(&reports[0]).expect("report serialize")
+                    );
+                }
+            } else {
+                for (idx, r) in reports.iter().enumerate() {
+                    println!("============================================================");
+                    println!(
+                        "VPEB VERIFICATION RECORD #{} — {}",
+                        idx + 1,
+                        if r.valid { "INTEGRITY VALID" } else { "VERIFICATION FAILED" }
+                    );
+                    println!("============================================================");
+                    println!(
+                        "Bundle ID    : {}",
+                        r.bundle_id.as_deref().unwrap_or("(missing)")
+                    );
+                    println!(
+                        "Permit / Tx  : {} / {}",
+                        r.permit_id.as_deref().unwrap_or("none"),
+                        r.tx_id.as_deref().unwrap_or("(missing)")
+                    );
+                    println!(
+                        "Schema       : {}",
+                        r.schema_version.as_deref().unwrap_or("(missing)")
+                    );
+                    println!(
+                        "Signing      : {}",
+                        r.signing_status.as_deref().unwrap_or("(unknown)")
+                    );
+                    println!(
+                        "Completeness : {}",
+                        r.completeness_status.as_deref().unwrap_or("(unknown)")
+                    );
+                    if !r.missing_artifacts.is_empty() {
+                        println!("Missing      : {}", r.missing_artifacts.join(", "));
+                    }
+                    for c in &r.checks {
+                        let status_lbl = match c.status {
+                            CheckStatus::Pass => "PASS",
+                            CheckStatus::Fail => "FAIL",
+                            CheckStatus::NotPerformed => "NOT_PERFORMED",
+                            CheckStatus::UnverifiedTrustAnchor => "UNVERIFIED_TRUST_ANCHOR",
+                        };
+                        println!("  [{:<23}] {:<24} {}", status_lbl, c.name, c.detail);
+                    }
+                    if !r.errors.is_empty() {
+                        println!("Errors:");
+                        for e in &r.errors {
+                            println!("  - {e}");
+                        }
+                    }
+                }
+                let ok_count = reports.iter().filter(|r| r.valid).count();
+                println!("Summary: {ok_count}/{} record(s) passed integrity checks.", reports.len());
+            }
+
+            if all_valid {
+                ExitCode::SUCCESS
+            } else {
+                ExitCode::from(1)
+            }
         }
     }
 }

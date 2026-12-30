@@ -1,6 +1,7 @@
 package auth
 
 import (
+	"bytes"
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
@@ -723,9 +724,41 @@ func (s *Store) ConsumeWebAuthnChallenge(_ context.Context, challengeID, ceremon
 	return &copied, nil
 }
 
+func (s *Store) CountWebAuthnCredentials(_ context.Context) (int, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return len(s.credsByID), nil
+}
+
+func (s *Store) CreateBootstrapWebAuthnCredential(_ context.Context, rec WebAuthnCredentialRecord) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if len(s.credsByID) > 0 {
+		return ErrRegistrationClosed
+	}
+	if _, ok := s.usersByID[rec.UserID]; !ok {
+		return ErrUserNotFound
+	}
+	copied := rec
+	copied.CredentialID = append([]byte(nil), rec.CredentialID...)
+	copied.PublicKeyCOSE = append([]byte(nil), rec.PublicKeyCOSE...)
+	copied.AAGUID = append([]byte(nil), rec.AAGUID...)
+	copied.Transports = append([]string(nil), rec.Transports...)
+	s.credsByID[rec.ID] = &copied
+	return nil
+}
+
 func (s *Store) CreateWebAuthnCredential(_ context.Context, rec WebAuthnCredentialRecord) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if _, exists := s.credsByID[rec.ID]; exists {
+		return ErrConflict
+	}
+	for _, existing := range s.credsByID {
+		if bytes.Equal(existing.CredentialID, rec.CredentialID) {
+			return ErrConflict
+		}
+	}
 	copied := rec
 	copied.CredentialID = append([]byte(nil), rec.CredentialID...)
 	copied.PublicKeyCOSE = append([]byte(nil), rec.PublicKeyCOSE...)
