@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
-import { ArrowLeft, ChevronDown, ChevronUp, RefreshCw } from 'lucide-react';
+import { ArrowLeft, ChevronDown, ChevronUp, Download, RefreshCw } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import { paymentService } from '../services/paymentService';
 import { PageHeader } from '../components/ui/PageHeader';
@@ -8,14 +8,16 @@ import { Button } from '../components/ui/Button';
 import { StatusBadge } from '../components/ui/StatusBadge';
 import { PermitTimeline } from '../components/ui/PermitTimeline';
 import { EmptyState, ErrorBanner, LoadingState } from '../components/ui/Feedback';
-import { formatPaiseINR } from '../utils/money';
+import { ExportEvidenceModal } from '../components/activity/ExportEvidenceModal';
+import { formatMinorAmount } from '../utils/money';
 import { buildPermitLifecycle, formatTimestampIST, mapPaymentAttemptToActivity, reasonCodeToPlainLanguage } from '../utils/format';
 import type { ActivityRecord } from '../types/domain';
 
 export const TransactionDetailPage: React.FC = () => {
   const { txId } = useParams<{ txId: string }>();
-  const { activity, mode, addLookedUpActivity, updateActivityRecord } = useApp();
+  const { activity, mode, isAuthenticated, addLookedUpActivity, updateActivityRecord } = useApp();
   const [techOpen, setTechOpen] = useState(false);
+  const [exportOpen, setExportOpen] = useState(false);
   const [loading, setLoading] = useState(false);
   const [reconciling, setReconciling] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -105,10 +107,12 @@ export const TransactionDetailPage: React.FC = () => {
       </Link>
 
       <PageHeader
-        title={`${record.merchant_name} — ${formatPaiseINR(record.requested_amount_paise)}`}
+        title={`${record.merchant_name} — ${formatMinorAmount(record.requested_amount_paise, record.currency)}`}
         description={`Reference ${record.reference} · ${formatTimestampIST(record.timestamp_iso)}`}
         actions={
           <>
+            {record.ap2_status === 'VERIFIED' && <StatusBadge tone="teal">AP2 Verified</StatusBadge>}
+            {record.ap2_status === 'FAILED' && <StatusBadge tone="critical">AP2 Failed</StatusBadge>}
             <StatusBadge
               tone={
                 record.outcome === 'blocked' || record.outcome === 'failed'
@@ -122,6 +126,10 @@ export const TransactionDetailPage: React.FC = () => {
             >
               {record.backend_state}
             </StatusBadge>
+            <Button variant="secondary" size="sm" onClick={() => setExportOpen(true)}>
+              <Download className="w-3.5 h-3.5" aria-hidden="true" />
+              <span>Export VPEB</span>
+            </Button>
             {canReconcile && (
               <Button variant="secondary" size="sm" disabled={reconciling} onClick={() => void handleReconcile()}>
                 <RefreshCw className="w-3.5 h-3.5" aria-hidden="true" />
@@ -163,14 +171,20 @@ export const TransactionDetailPage: React.FC = () => {
             </div>
             <div className="py-space-2.5 flex justify-between gap-space-4">
               <dt className="text-on-surface-variant">Requested amount</dt>
-              <dd className="font-mono text-on-surface tabular-nums">{formatPaiseINR(record.requested_amount_paise)}</dd>
+              <dd className="font-mono text-on-surface tabular-nums">{formatMinorAmount(record.requested_amount_paise, record.currency)}</dd>
             </div>
             {record.quoted_amount_paise !== undefined && (
               <div className="py-space-2.5 flex justify-between gap-space-4">
                 <dt className="text-on-surface-variant">Original quote</dt>
-                <dd className="font-mono text-on-surface tabular-nums">{formatPaiseINR(record.quoted_amount_paise)}</dd>
+                <dd className="font-mono text-on-surface tabular-nums">{formatMinorAmount(record.quoted_amount_paise, record.currency)}</dd>
               </div>
             )}
+            <div className="py-space-2.5 flex justify-between gap-space-4">
+              <dt className="text-on-surface-variant">AP2 verification</dt>
+              <dd className="text-on-surface">
+                {record.ap2_status === 'VERIFIED' ? 'Verified' : record.ap2_status === 'FAILED' ? 'Failed' : 'Not present'}
+              </dd>
+            </div>
             <div className="py-space-2.5 flex justify-between gap-space-4">
               <dt className="text-on-surface-variant">AI assistant</dt>
               <dd className="text-on-surface">{record.agent_name}</dd>
@@ -224,6 +238,12 @@ export const TransactionDetailPage: React.FC = () => {
                 <dt className="text-on-surface-variant">Mission version</dt>
                 <dd className="font-mono text-mono-sm text-on-surface">v{record.mission_version}</dd>
               </div>
+              {record.checkout_hash && (
+                <div className="py-space-2.5 flex justify-between gap-space-4">
+                  <dt className="text-on-surface-variant">Checkout hash</dt>
+                  <dd className="font-mono text-mono-sm text-on-surface break-all text-right">{record.checkout_hash}</dd>
+                </div>
+              )}
               <div className="py-space-2.5">
                 <dt className="text-on-surface-variant mb-1">Recorded reason codes</dt>
                 <dd className="space-y-1">
@@ -246,6 +266,19 @@ export const TransactionDetailPage: React.FC = () => {
           </p>
         </section>
       </div>
+
+      <ExportEvidenceModal
+        open={exportOpen}
+        mode={mode}
+        isAuthenticated={isAuthenticated}
+        defaultFromDate={record.timestamp_iso.slice(0, 10)}
+        defaultToDate={record.timestamp_iso.slice(0, 10)}
+        availableRecords={[record]}
+        filteredRecords={[record]}
+        filters={{}}
+        initialSelectedTxId={record.tx_id}
+        onClose={() => setExportOpen(false)}
+      />
     </div>
   );
 };

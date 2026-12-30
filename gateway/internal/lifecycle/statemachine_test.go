@@ -25,11 +25,14 @@ func TestRandomizedStateTransitionsFailClosed(t *testing.T) {
 			}
 		}
 	}
-	// ASK_USER may only transition to ABORTED on explicit user cancellation (never HELD/SENT directly).
+	// ASK_USER may transition only to HELD (via authenticated approval resumption) or ABORTED (explicit user cancel).
 	if !CanTransitionAttempt(AttemptAskUser, AttemptAborted) {
 		t.Fatalf("expected ASK_USER -> ABORTED to be legal for user cancellation")
 	}
-	for _, forbidden := range []string{AttemptHeld, AttemptSent, AttemptProviderAuthorized, AttemptCaptureSent, AttemptSucceeded} {
+	if !CanTransitionAttempt(AttemptAskUser, AttemptHeld) {
+		t.Fatalf("expected ASK_USER -> HELD to be legal for authenticated approval resumption")
+	}
+	for _, forbidden := range []string{AttemptSent, AttemptProviderAuthorized, AttemptCaptureSent, AttemptSucceeded} {
 		if CanTransitionAttempt(AttemptAskUser, forbidden) {
 			t.Fatalf("illegal transition from ASK_USER -> %s", forbidden)
 		}

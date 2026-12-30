@@ -12,7 +12,7 @@ import {
   computeBudgetUsedPercent,
   computeRemainingPaise,
   formatBpsPercent,
-  formatPaiseINR,
+  formatMinorAmount,
 } from '../utils/money';
 import { formatDateOnly } from '../utils/format';
 import { cn } from '../utils/cn';
@@ -167,18 +167,18 @@ export const MissionsPage: React.FC = () => {
               <div>
                 <span className="font-label text-label-md text-on-surface-variant block">Maximum budget</span>
                 <span className="font-mono text-mono-lg text-on-surface tabular-nums">
-                  {formatPaiseINR(selected.max_total_paise)}
+                  {formatMinorAmount(selected.max_total_paise, selected.currency)}
                 </span>
               </div>
               <div>
                 <span className="font-label text-label-md text-on-surface-variant block">Spent / held</span>
                 <span className="font-mono text-mono-lg text-on-surface tabular-nums">
-                  {formatPaiseINR(selected.spent_paise + selected.held_paise)}
+                  {formatMinorAmount(selected.spent_paise + selected.held_paise, selected.currency)}
                 </span>
               </div>
               <div>
                 <span className="font-label text-label-md text-on-surface-variant block">Remaining</span>
-                <span className="font-mono text-mono-lg text-primary tabular-nums">{formatPaiseINR(rem)}</span>
+                <span className="font-mono text-mono-lg text-primary tabular-nums">{formatMinorAmount(rem, selected.currency)}</span>
               </div>
             </div>
             <div>
@@ -192,7 +192,7 @@ export const MissionsPage: React.FC = () => {
                 <div className="h-full bg-restrained-teal rounded-full" style={{ width: `${pct}%` }} />
               </div>
               <p className="font-body text-body-sm text-on-surface-variant mt-space-2">
-                {pct}% allocated ({formatPaiseINR(selected.spent_paise)} spent, {formatPaiseINR(selected.held_paise)} currently held).
+                {pct}% allocated ({formatMinorAmount(selected.spent_paise, selected.currency)} spent, {formatMinorAmount(selected.held_paise, selected.currency)} currently held).
               </p>
             </div>
           </section>
@@ -204,7 +204,7 @@ export const MissionsPage: React.FC = () => {
             <dl className="divide-y divide-outline-variant text-body-sm">
               <div className="py-space-2.5 flex justify-between gap-space-4">
                 <dt className="text-on-surface-variant">Max item price</dt>
-                <dd className="font-mono text-on-surface tabular-nums">{formatPaiseINR(selected.max_item_price_paise)}</dd>
+                <dd className="font-mono text-on-surface tabular-nums">{formatMinorAmount(selected.max_item_price_paise, selected.currency)}</dd>
               </div>
               <div className="py-space-2.5 flex justify-between gap-space-4">
                 <dt className="text-on-surface-variant">Quantity limit</dt>
@@ -229,6 +229,10 @@ export const MissionsPage: React.FC = () => {
               <div className="py-space-2.5 flex justify-between gap-space-4">
                 <dt className="text-on-surface-variant">Signed seller quote</dt>
                 <dd className="text-on-surface">{selected.require_seller_quote ? 'Required' : 'Optional'}</dd>
+              </div>
+              <div className="py-space-2.5 flex justify-between gap-space-4">
+                <dt className="text-on-surface-variant">AP2 signed order</dt>
+                <dd className="text-on-surface">{selected.require_ap2_evidence ? 'Required' : 'Optional'}</dd>
               </div>
               <div className="py-space-2.5 flex justify-between gap-space-4">
                 <dt className="text-on-surface-variant">Expires</dt>
@@ -343,10 +347,10 @@ export const MissionsPage: React.FC = () => {
                     <div className="w-full sm:w-72 flex flex-col gap-space-2">
                       <div className="flex items-baseline justify-between gap-space-4">
                         <span className="font-mono text-mono-md text-on-surface tabular-nums">
-                          {formatPaiseINR(rem)} remaining
+                          {formatMinorAmount(rem, m.currency)} remaining
                         </span>
                         <span className="font-mono text-mono-sm text-on-surface-variant tabular-nums">
-                          {formatPaiseINR(m.spent_paise)} / {formatPaiseINR(m.max_total_paise)}
+                          {formatMinorAmount(m.spent_paise, m.currency)} / {formatMinorAmount(m.max_total_paise, m.currency)}
                         </span>
                       </div>
                       <div className="w-full h-1.5 bg-surface-container-high rounded-full overflow-hidden">

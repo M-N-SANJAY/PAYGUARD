@@ -45,6 +45,134 @@ Inspecting the upstream SDK at commit `e1ea56db72a6385bce3e5c1112b3a56ce60acb43`
 
 All keys in `fixtures/ap2/*.json` are deterministically derived synthetic EC P-256 keys (`SHA-256("PAYGUARD_SYNTHETIC_TEST_KEY_V1:" + label)`). They are test fixtures for Phase 1 verification, not real payment credentials or officially issued third-party credentials.
 
-## Next Integration Milestone
+## End-to-End Integration Architecture (HP & HNP)
 
-Keep the official multi-role AP2 end-to-end scenario harness (Shopping Agent, Credential Provider, Merchant, Merchant Payment Processor, Trusted Surface over A2A/MCP) as a separate next milestone after Phase 1 review. This Phase 1 adapter does **not** claim complete AP2 conformance or production certification.
+PAYGUARD acts as the mandatory authorization and execution-control layer between the official Google AP2 sample roles (`C:\dev\AP2`, commit `e1ea56db72a6385bce3e5c1112b3a56ce60acb43`) and payment execution.
+
+### Human-Present (`DIRECT`) Execution Path
+
+```text
+AP2 Shopping Agent (adk web, :8000)
+  → AP2 Merchant Agent (:8001)  [creates signed checkout_jwt, forwards checkout_jwt_hash & expected_total_minor]
+  → AP2 Credentials Provider (:8002)  [scoped payment credential lookup; raw PAN/cryptogram never logged or forwarded]
+  → AP2 Merchant Payment Processor (:8003)  [PAYGUARD_ENABLED=true; direct _complete_payment bypass raises RuntimeError]
+  → python/payguard_ap2/processor_bridge.py  [Ed25519 payguard.agent-sig.v1 signed request; opaque SHA-256 credential ref]
+  → Go Gateway POST /v1/payments/ap2/execute  [strict JSON, requireAgent, payments:create check]
+  → Rust Worker (Rules 1–10) + python/payguard_ap2/verification.py  [full cryptographic mandate & checkout_jwt verification]
+  → PostgreSQL + VPEB (snapshots & append-only events)
+  → Decision:
+      * ALLOW    → Mock Payment Provider (Authorize + optional Capture) → unsigned PaymentReceipt JSON + honest receipt_signed=false
+      * ASK_USER → Paused transaction (zero provider calls) → A2A input_required (payguard_approval challenge + /decisions/{tx_id})
+                   → Consumer approves via WebAuthn session → safe same-tx_id resume re-evaluates Rust Rules 1–10
+      * BLOCK    → Rejected (zero provider calls) → Error PaymentReceipt + A2A failed
+```
+
+### Human-Not-Present (`AUTONOMOUS`) Execution Path
+
+```text
+AP2 Merchant MCP (trigger, :8181)  [stores checkout_mandate_chain, checkout_nonce, checkout_jwt]
+  → AP2 MPP MCP (:8183, POST /initiate-payment)  [PAYGUARD_ENABLED=true, flow_mode="AUTONOMOUS"]
+  → python/payguard_ap2/processor_bridge.py
+  → Go Gateway POST /v1/payments/ap2/execute
+  → Rust Worker (Rules 1–10) + AP2 open→closed chain verification (cnf.jwk, aud, nonce, open_checkout_sd_hash)
+  → ALLOW → Mock Payment Provider → genuine ES256-signed PaymentReceipt JWT (receipt_signed=true)
+          → POST /v1/payments/{tx_id}/ap2/receipt (server-verified 3-part JWS required when receipt_signed=true)
+```
+
+### Authenticated AP2 Gateway Endpoints
+
+- **`POST /v1/payments/ap2/execute`**: Strictly agent-authenticated (`requireAgent` + `payments:create` capability). Uses strict JSON decoding (`DisallowUnknownFields`). Requires non-null `ap2_bundle` object containing verbatim signed AP2 artifacts; accepts optional non-secret `ap2_correlation` (`ap2_context_id`, `ap2_task_id`, opaque `payment_credential_ref`, `flow_mode`). Never trusts caller-supplied `verified` flags.
+- **`POST /v1/payments/{tx_id}/ap2/receipt`**: Strictly agent-authenticated with agent ownership check. Enforces honest signature semantics: `receipt_signed=true` requires a compact 3-part JWS `receipt_jwt` (`400 INVALID_RECEIPT_SIGNATURE_CLAIM` otherwise). Refuses `Success` receipts on non-authorized/non-succeeded transactions (`409`). Computes SHA-256 server-side and appends `AP2_RECEIPT_RECORDED` to the VPEB event chain.
+
+### Safe Same-`tx_id` `ASK_USER` Resumption & Idempotency
+
+- Legal attempt transition `ASK_USER → HELD` is allowed only inside `resumeAskUserAttemptTx`, which re-verifies agent status, capability grant, active approval for `(mission_id, tx_id, mission_version)`, `consumed_ap2_mandates`, and re-runs full Rust `EvaluateAuthoritative` before issuing a permit.
+- Immutable `payment_evidence_snapshots` are never updated; resumption appends `USER_APPROVAL_CONSUMED`, `AUTHORIZATION_RESUMED_ALLOW`, and `PERMIT_ISSUED` (or `RESUME_BLOCKED`) events.
+- Resuming a cancelled (`ABORTED`) attempt fails closed with `BLOCK` / `PAYMENT_CANCELLED_BY_USER`.
+- Exact idempotent replay of a settled `SUCCEEDED` attempt returns the persisted outcome (`is_idempotent_replay: true`, `provider_executed: false`). Non-terminal `UNKNOWN`/`SENT`/`CAPTURE_SENT` retries and `PrepareDispatchTx` re-dispatch remain strictly blocked with `BLIND_RETRY_PROHIBITED_ON_UNKNOWN_STATE`.
+
+### Port Allocation
+
+| Service | Default Port | Env Var / Notes |
+|---|---|---|
+| PAYGUARD PostgreSQL | `127.0.0.1:5433` | Docker `payguard-postgres` (preserved across runs) |
+| PAYGUARD Go Gateway | `127.0.0.1:8080` | `PAYGUARD_LISTEN_ADDR` |
+| PAYGUARD React Frontend | `localhost:5173` | Must use `localhost` for WebAuthn RP ID |
+| AP2 HP Shopping Agent (`adk web`) | `127.0.0.1:8000` | No collision |
+| AP2 HP Merchant Agent | `127.0.0.1:8001` | No collision |
+| AP2 HP Credentials Provider | `127.0.0.1:8002` | No collision |
+| AP2 HP Merchant Payment Processor | `127.0.0.1:8003` | No collision |
+| AP2 HNP Shopping Agent v2 | `127.0.0.1:8180` | `AGENT_PORT=8180` (upstream default `8080` collides with PAYGUARD gateway) |
+| AP2 HNP Merchant Trigger | `127.0.0.1:8181` | `MERCHANT_TRIGGER_PORT=8181` |
+| AP2 HNP Credentials Provider Trigger | `127.0.0.1:8182` | `CREDENTIALS_PROVIDER_TRIGGER_PORT=8182`, `CREDENTIALS_PROVIDER_PAYMENT_RECEIPT_URL=http://127.0.0.1:8182/payment-receipt` |
+| AP2 HNP MPP Trigger | `127.0.0.1:8183` | `MERCHANT_PAYMENT_PROCESSOR_TRIGGER_PORT=8183`, `MERCHANT_PAYMENT_PROCESSOR_INITIATE_PAYMENT_URL=http://127.0.0.1:8183/initiate-payment` |
+| AP2 HNP Web Client (optional) | `localhost:5174` | Upstream default `5173` collides with PAYGUARD frontend; started only if `node_modules` is installed |
+
+### Startup, Health Check, Dry-Run & Shutdown Commands
+
+```powershell
+# Strict dry runs (no directories, files, Docker calls, or process changes; admin token not required)
+powershell -ExecutionPolicy Bypass -File scripts/start-ap2-integrated.ps1 -Mode hp -DryRun
+powershell -ExecutionPolicy Bypass -File scripts/start-ap2-integrated.ps1 -Mode hnp -DryRun
+
+# Start PAYGUARD (5433, 8080, 5173) + AP2 Human-Present roles (8000–8003) without wiping DB data
+powershell -ExecutionPolicy Bypass -File scripts/start-ap2-integrated.ps1 -Mode hp -MissionId MIS_AP2_HP
+
+# Start PAYGUARD (5433, 8080, 5173) + AP2 Human-Not-Present services (8180–8183, optional 5174)
+powershell -ExecutionPolicy Bypass -File scripts/start-ap2-integrated.ps1 -Mode hnp -MissionId MIS_AP2_HNP
+
+# Optional: start only HNP trigger servers (8181–8183) without PAYGUARD or Shopping Agent v2
+powershell -ExecutionPolicy Bypass -File scripts/start-ap2-integrated.ps1 -Mode hnp -SkipPayguard -SkipShoppingAgent
+
+# Safely stop ONLY processes started by this script (verifies PID + start time; leaves PostgreSQL untouched)
+powershell -ExecutionPolicy Bypass -File scripts/start-ap2-integrated.ps1 -Stop
+
+# Health checks
+Invoke-RestMethod http://127.0.0.1:8080/healthz
+Invoke-RestMethod http://127.0.0.1:8180/a2a/shopping_agent/.well-known/agent-card.json # HNP agent
+
+# Run cross-repo integration tests (isolated testpg clusters; live port 5433 untouched)
+cd gateway
+go test -v -timeout 180s -run TestAP2ExecuteEndpointLifecycleApprovalCancelReceiptAndRestart ./internal/server
+go test -v -timeout 360s -run TestAP2HumanPresentCrossRepoE2E ./internal/server
+go test -v -timeout 360s -run TestAP2HumanNotPresentCrossRepoE2E ./internal/server
+```
+
+**Prerequisites & Troubleshooting**:
+- Requires Docker (`payguard-postgres` on `127.0.0.1:5433`), Go, Rust (`target/debug/payguard.exe`), Node/npm (`web/`), Python `uv`, and `C:\dev\AP2\.venv`.
+- Real launches require `PAYGUARD_ADMIN_TOKEN` (set in environment, `.env`, or `-AdminToken`).
+- Live LLM agent chat (`adk web` / `shopping_agent_v2`) requires `GOOGLE_API_KEY` (or `GOOGLE_GENAI_USE_VERTEXAI=true`). Use `-SkipShoppingAgent` when exercising trigger servers directly without a key.
+- Startup tracks owned PIDs and UTC start ticks in `.temp-ap2-runtime/processes.json`, rolls back automatically if any launched service crashes or times out, and prints the failing service's stderr tail from `.temp-ap2-runtime/logs/`.
+- If a prior run crashed leaving stale entries, `-Stop` safely skips already-exited PIDs and refuses to kill any PID whose start time does not match.
+
+### Upstream AP2 SDK Known Issue (`e1ea56db72a6385bce3e5c1112b3a56ce60acb43`)
+
+Two unit tests fail on an **unmodified clean checkout** of upstream AP2 commit `e1ea56db72a6385bce3e5c1112b3a56ce60acb43`:
+
+- `code/sdk/python/ap2/tests/kb_sd_jwt_intermediate_tests.py::test_verify_rejects_aud_mismatch`
+- `code/sdk/python/ap2/tests/kb_sd_jwt_intermediate_tests.py::test_verify_rejects_nonce_mismatch`
+
+**Root Cause**: In upstream `code/sdk/python/ap2/sdk/sdjwt/kb_sd_jwt.py` (lines 124–131), `kb_sd_jwt.verify()` calls `common.verify_expected_claims(..., expected_aud=..., expected_nonce=...)` only when `typ in TYP_TERMINAL` (`kb+sd-jwt`), skipping `aud`/`nonce` validation on intermediate delegation hops (`typ="kb+sd-jwt+kb"`).
+
+**Reproduction**:
+```powershell
+git -C C:\dev\AP2 archive --format=zip -o $env:TEMP\ap2-sdk.zip e1ea56db72a6385bce3e5c1112b3a56ce60acb43 code/sdk
+Expand-Archive $env:TEMP\ap2-sdk.zip -DestinationPath $env:TEMP\ap2-sdk-clean -Force
+$env:PYTHONPATH = "$env:TEMP\ap2-sdk-clean\code\sdk\python"
+C:\dev\AP2\.venv\Scripts\python.exe -m pytest "$env:TEMP\ap2-sdk-clean\code\sdk\python\ap2\tests\kb_sd_jwt_intermediate_tests.py" -v
+```
+
+**PAYGUARD Impact & Mitigation**:
+- We do **not** patch the upstream SDK checkout.
+- PAYGUARD's supported autonomous flow uses **2-hop chains** (root `sd-jwt` open mandate → terminal `kb+sd-jwt` closed mandate), where `TYP_TERMINAL` enforcement **does** execute.
+- Audience and nonce mismatches are independently tested at both the unit boundary (`python/tests/test_ap2_verification.py::test_wrong_audience_or_nonce_rejected`) and the cross-repo HNP gateway boundary (`TestAP2HumanNotPresentCrossRepoE2E/02_AudienceMismatch_Blocked` and `/03_NonceMismatch_Blocked`).
+- **Required before supporting 3+ hop chains**: Add explicit `aud` and `nonce` verification for every intermediate `kb+sd-jwt+kb` hop inside `payguard_ap2/verification.py`.
+
+### Known Limitations
+
+- **Mock Payment Provider (NOT Real Settlement)**: All authorizations/captures run against PAYGUARD's simulated `MockProvider` (no real bank, UPI, or card settlement). `CAPTURED` reflects mock capture only. This system is not production-ready.
+- **Receipt Signatures**: HP mode emits unsigned AP2 `PaymentReceipt` JSON (`receipt_signed: false`) unless `MERCHANT_PAYMENT_PROCESSOR_SIGNING_KEY_PATH` is configured; HNP mode signs ES256 `PaymentReceipt` JWTs (`receipt_signed: true`) using the MPP key.
+- **VPEB Bundle Signing**: Default mode is `HASH_ONLY` unless `PAYGUARD_EVIDENCE_SIGNING_KEY` is configured.
+- **Live LLM Chat**: Requires the user's own `GOOGLE_API_KEY` (or `GOOGLE_GENAI_USE_VERTEXAI=true`) in environment or `C:\dev\AP2\.env`.
+- **Open Mandate Recurrence / Budget Tracking**: `AgentRecurrence` and `Budget` constraints require durable `mandate_usage_context` and safely fail closed when omitted.
+- **Alternate Rail (`x402`)**: Upstream `merchant_agent_mcp/server.py` contains a separate `x402` settlement path (`localhost:8084/settle-payment`) outside the card flow scope of this integration.

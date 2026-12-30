@@ -8,12 +8,11 @@ use payguard_core::fixtures::{
 use payguard_core::{
     rfc8785_canonical_bytes, rfc8785_sha256_hex, rfc8785_value_sha256_hex, sha256_b64url,
     verify_vpeb_json, verify_vpeb_ndjson, Ap2FlowMode, Ap2VerificationRequest, CheckStatus,
-    Decision, JcsError, ReasonCode, RuleEvalResult, GENESIS_EVENT_HASH_HEX,
-    POLICY_RULESET_VERSION, RULE_10_VELOCITY_AND_RISK, RULE_1_AGENT_AUTHENTICATION,
-    RULE_2_MISSION_VALIDITY, RULE_3_PRICE_BREAKDOWN_AND_DRIFT,
-    RULE_4_MERCHANT_AND_PAYEE_VERIFICATION, RULE_5_QUANTITY_AND_BUDGET,
-    RULE_6_IDEMPOTENCY_PROTECTION, RULE_7_APPROVAL_BINDING, RULE_8_PROMPT_INJECTION_RESISTANCE,
-    RULE_9_AP2_CRYPTOGRAPHIC_VERIFICATION, VPEB_SCHEMA_VERSION,
+    Decision, JcsError, ReasonCode, RuleEvalResult, GENESIS_EVENT_HASH_HEX, POLICY_RULESET_VERSION,
+    RULE_10_VELOCITY_AND_RISK, RULE_1_AGENT_AUTHENTICATION, RULE_2_MISSION_VALIDITY,
+    RULE_3_PRICE_BREAKDOWN_AND_DRIFT, RULE_4_MERCHANT_AND_PAYEE_VERIFICATION,
+    RULE_5_QUANTITY_AND_BUDGET, RULE_6_IDEMPOTENCY_PROTECTION, RULE_7_APPROVAL_BINDING,
+    RULE_8_PROMPT_INJECTION_RESISTANCE, RULE_9_AP2_CRYPTOGRAPHIC_VERIFICATION, VPEB_SCHEMA_VERSION,
 };
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -218,8 +217,14 @@ fn rules_trace_captures_all_10_rules_and_short_circuits() {
     };
     let (resp, snap) = engine.evaluate_at_with_evidence(&bad_cred, &req, BASE_EVAL_TS);
     assert_eq!(resp.decision, Decision::Block);
-    assert_eq!(resp.reason_codes, vec![ReasonCode::AgentAuthenticationFailed]);
-    assert_eq!(snap.policy_evaluation.ruleset_version, POLICY_RULESET_VERSION);
+    assert_eq!(
+        resp.reason_codes,
+        vec![ReasonCode::AgentAuthenticationFailed]
+    );
+    assert_eq!(
+        snap.policy_evaluation.ruleset_version,
+        POLICY_RULESET_VERSION
+    );
     assert_eq!(snap.policy_evaluation.rules.len(), 10);
     assert!(snap.policy_evaluation.short_circuited);
     assert_eq!(
@@ -251,7 +256,11 @@ fn rules_trace_captures_all_10_rules_and_short_circuits() {
             .iter()
             .find(|r| r.rule_id == id)
             .unwrap();
-        assert_eq!(rec.result, RuleEvalResult::NotEvaluated, "rule {id} should be NOT_EVALUATED");
+        assert_eq!(
+            rec.result,
+            RuleEvalResult::NotEvaluated,
+            "rule {id} should be NOT_EVALUATED"
+        );
     }
 
     // Missing mission short-circuits at Rule 2.
@@ -282,12 +291,20 @@ fn ap2_autonomous_and_direct_artifacts_preserved_verbatim() {
     auto_req.evaluation_unix_ts = Some(auto_ts);
     auto_req.ap2_bundle = Some(auto_bundle.clone());
     let (resp, snap) = engine.evaluate_at_with_evidence(&cred, &auto_req, auto_ts);
-    assert_eq!(resp.decision, Decision::Allow, "reasons: {:?}", resp.reason_codes);
+    assert_eq!(
+        resp.decision,
+        Decision::Allow,
+        "reasons: {:?}",
+        resp.reason_codes
+    );
     assert!(snap.ap2_evidence.present);
     assert_eq!(snap.ap2_evidence.flow_mode, Some(Ap2FlowMode::Autonomous));
     assert_eq!(snap.ap2_evidence.verification_status, "VERIFIED");
     assert_eq!(snap.ap2_evidence.spec_version, "v0.2");
-    assert_eq!(snap.ap2_evidence.adapter_contract_version, "payguard.ap2.v1");
+    assert_eq!(
+        snap.ap2_evidence.adapter_contract_version,
+        "payguard.ap2.v1"
+    );
 
     // Must contain original verbatim checkout chain, payment chain, merchant checkout JWT
     let chk_chain = snap
@@ -296,7 +313,10 @@ fn ap2_autonomous_and_direct_artifacts_preserved_verbatim() {
         .iter()
         .find(|a| a.role == "CHECKOUT_MANDATE_CHAIN")
         .expect("CHECKOUT_MANDATE_CHAIN missing");
-    assert_eq!(chk_chain.original_content, auto_bundle.artifacts.checkout_mandate_token);
+    assert_eq!(
+        chk_chain.original_content,
+        auto_bundle.artifacts.checkout_mandate_token
+    );
     assert_eq!(
         chk_chain.sha256_hex,
         hex::encode(Sha256::digest(chk_chain.original_content.as_bytes()))
@@ -334,7 +354,12 @@ fn ap2_autonomous_and_direct_artifacts_preserved_verbatim() {
     direct_req.evaluation_unix_ts = Some(direct_ts);
     direct_req.ap2_bundle = Some(direct_bundle.clone());
     let (resp_d, snap_d) = e_direct.evaluate_at_with_evidence(&cred, &direct_req, direct_ts);
-    assert_eq!(resp_d.decision, Decision::Allow, "reasons: {:?}", resp_d.reason_codes);
+    assert_eq!(
+        resp_d.decision,
+        Decision::Allow,
+        "reasons: {:?}",
+        resp_d.reason_codes
+    );
     assert_eq!(snap_d.ap2_evidence.flow_mode, Some(Ap2FlowMode::Direct));
     assert_eq!(snap_d.ap2_evidence.verification_status, "VERIFIED");
     let closed_chk = snap_d
@@ -343,7 +368,10 @@ fn ap2_autonomous_and_direct_artifacts_preserved_verbatim() {
         .iter()
         .find(|a| a.role == "CLOSED_CHECKOUT_MANDATE")
         .expect("CLOSED_CHECKOUT_MANDATE missing");
-    assert_eq!(closed_chk.original_content, direct_bundle.artifacts.checkout_mandate_token);
+    assert_eq!(
+        closed_chk.original_content,
+        direct_bundle.artifacts.checkout_mandate_token
+    );
     assert!(snap_d
         .ap2_evidence
         .artifacts
@@ -351,7 +379,8 @@ fn ap2_autonomous_and_direct_artifacts_preserved_verbatim() {
         .any(|a| a.role == "CLOSED_PAYMENT_MANDATE"));
 
     // Tampered AP2 bundle preserves failed verification status
-    let tamp_raw = std::fs::read_to_string(ap2_dir.join("tampered_autonomous_bundle.json")).unwrap();
+    let tamp_raw =
+        std::fs::read_to_string(ap2_dir.join("tampered_autonomous_bundle.json")).unwrap();
     let tamp_bundle: Ap2VerificationRequest = serde_json::from_str(&tamp_raw).unwrap();
     let tamp_ts = tamp_bundle.evaluation_unix_ts;
     let mut e_tamp = build_engine_with_python_ap2(repo_root());
@@ -368,10 +397,17 @@ fn ap2_autonomous_and_direct_artifacts_preserved_verbatim() {
 fn vpeb_verifier_detects_tampering_reordering_broken_chain_and_unsigned_status() {
     let mut engine = build_default_engine();
     let req = base_valid_request("TX_VPEB_INT_1", "IDEM_VPEB_INT_1");
-    let (resp, snap) = engine.evaluate_at_with_evidence(&agent_001_credential(), &req, BASE_EVAL_TS);
+    let (resp, snap) =
+        engine.evaluate_at_with_evidence(&agent_001_credential(), &req, BASE_EVAL_TS);
     let permit_id = resp.permit.as_ref().map(|p| p.permit_id.as_str());
 
-    let ev1 = make_event(1, GENESIS_EVENT_HASH_HEX, &snap.tx_id, permit_id, "AUTHORIZATION_EVALUATED");
+    let ev1 = make_event(
+        1,
+        GENESIS_EVENT_HASH_HEX,
+        &snap.tx_id,
+        permit_id,
+        "AUTHORIZATION_EVALUATED",
+    );
     let ev2 = make_event(
         2,
         ev1["event_hash"].as_str().unwrap(),
@@ -393,7 +429,11 @@ fn vpeb_verifier_detects_tampering_reordering_broken_chain_and_unsigned_status()
     let rep = verify_vpeb_json(&raw, None);
     assert!(rep.valid, "errors: {:?}", rep.errors);
     assert_eq!(rep.signing_status.as_deref(), Some("HASH_ONLY"));
-    let sig_check = rep.checks.iter().find(|c| c.name == "digital_signature").unwrap();
+    let sig_check = rep
+        .checks
+        .iter()
+        .find(|c| c.name == "digital_signature")
+        .unwrap();
     assert_eq!(sig_check.status, CheckStatus::NotPerformed);
 
     // 2. Modified payload fails digest check.
@@ -401,21 +441,30 @@ fn vpeb_verifier_detects_tampering_reordering_broken_chain_and_unsigned_status()
     bad_payload["evidence"]["transaction"]["amount_minor"] = json!(999999);
     let rep_bad = verify_vpeb_json(&serde_json::to_string(&bad_payload).unwrap(), None);
     assert!(!rep_bad.valid);
-    assert!(rep_bad.checks.iter().any(|c| c.name == "bundle_digest_sha256" && c.status == CheckStatus::Fail));
+    assert!(rep_bad
+        .checks
+        .iter()
+        .any(|c| c.name == "bundle_digest_sha256" && c.status == CheckStatus::Fail));
 
     // 3. Reordered events fail chain check.
     let mut reordered = bundle.clone();
     reordered["evidence"]["provider_lifecycle"]["events"] = json!([ev2.clone(), ev1.clone()]);
     let rep_reord = verify_vpeb_json(&serde_json::to_string(&reordered).unwrap(), None);
     assert!(!rep_reord.valid);
-    assert!(rep_reord.checks.iter().any(|c| c.name == "event_hash_chain" && c.status == CheckStatus::Fail));
+    assert!(rep_reord
+        .checks
+        .iter()
+        .any(|c| c.name == "event_hash_chain" && c.status == CheckStatus::Fail));
 
     // 4. Missing event fails chain check.
     let mut missing_ev = bundle.clone();
     missing_ev["evidence"]["provider_lifecycle"]["events"] = json!([ev2.clone()]);
     let rep_miss = verify_vpeb_json(&serde_json::to_string(&missing_ev).unwrap(), None);
     assert!(!rep_miss.valid);
-    assert!(rep_miss.checks.iter().any(|c| c.name == "event_hash_chain" && c.status == CheckStatus::Fail));
+    assert!(rep_miss
+        .checks
+        .iter()
+        .any(|c| c.name == "event_hash_chain" && c.status == CheckStatus::Fail));
 
     // 5. Unsupported schema version fails.
     let mut bad_ver = bundle.clone();
@@ -438,7 +487,10 @@ fn vpeb_verifier_detects_tampering_reordering_broken_chain_and_unsigned_status()
     let rep_signed = verify_vpeb_json(&signed_raw, Some(&pub_hex));
     assert!(rep_signed.valid, "errors: {:?}", rep_signed.errors);
     assert_eq!(rep_signed.completeness_status.as_deref(), Some("PARTIAL"));
-    assert_eq!(rep_signed.missing_artifacts, vec!["AP2_RECEIPT".to_string()]);
+    assert_eq!(
+        rep_signed.missing_artifacts,
+        vec!["AP2_RECEIPT".to_string()]
+    );
     assert_eq!(
         rep_signed
             .checks

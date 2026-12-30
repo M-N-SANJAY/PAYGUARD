@@ -119,8 +119,8 @@ pub fn rfc8785_canonicalize_value(val: &Value) -> Result<Vec<u8>, JcsError> {
 
 /// Canonicalize any `Serialize` type according to RFC 8785 (integer numbers only).
 pub fn rfc8785_canonical_bytes<T: Serialize>(value: &T) -> Result<Vec<u8>, JcsError> {
-    let val = serde_json::to_value(value)
-        .map_err(|e| JcsError::SerializationFailed(e.to_string()))?;
+    let val =
+        serde_json::to_value(value).map_err(|e| JcsError::SerializationFailed(e.to_string()))?;
     rfc8785_canonicalize_value(&val)
 }
 

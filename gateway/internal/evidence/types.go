@@ -119,27 +119,27 @@ type KeyReference struct {
 
 // MissionSection (Section C) — immutable snapshot captured at authorization time.
 type MissionSection struct {
-	Present                     bool                  `json:"present"`
-	MissionID                   string                `json:"mission_id"`
-	MissionVersion              *uint64               `json:"mission_version"`
-	PolicySnapshotDigestSHA256  *string               `json:"policy_snapshot_digest_sha256"`
-	Purpose                     *string               `json:"purpose"`
-	StatusAtAuthorization       *string               `json:"status_at_authorization"`
-	ApprovedAtAuthorization     *bool                 `json:"approved_at_authorization"`
-	Currency                    *string               `json:"currency"`
-	MaxItemPricePaise           *uint64               `json:"max_item_price_paise"`
-	MaxTotalExpenditurePaise    *uint64               `json:"max_total_expenditure_paise"`
-	SpentPaiseAtAuthorization   *uint64               `json:"spent_paise_at_authorization"`
-	HeldPaiseAtAuthorization    *uint64               `json:"held_paise_at_authorization"`
-	MaxQuantityPerTx            *uint32               `json:"max_quantity_per_tx"`
-	MaxCumulativeQuantity       *uint32               `json:"max_cumulative_quantity"`
-	QtyBoughtAtAuthorization    *uint32               `json:"qty_bought_at_authorization"`
-	QtyHeldAtAuthorization      *uint32               `json:"qty_held_at_authorization"`
-	VelocityPolicy              *VelocityPolicy       `json:"velocity_policy"`
-	MerchantRestrictions        *MerchantRestrictions `json:"merchant_restrictions"`
-	ValidFrom                   *string               `json:"valid_from"`
-	ValidUntil                  *string               `json:"valid_until"`
-	PermitTTLSecs               *int64                `json:"permit_ttl_secs"`
+	Present                    bool                  `json:"present"`
+	MissionID                  string                `json:"mission_id"`
+	MissionVersion             *uint64               `json:"mission_version"`
+	PolicySnapshotDigestSHA256 *string               `json:"policy_snapshot_digest_sha256"`
+	Purpose                    *string               `json:"purpose"`
+	StatusAtAuthorization      *string               `json:"status_at_authorization"`
+	ApprovedAtAuthorization    *bool                 `json:"approved_at_authorization"`
+	Currency                   *string               `json:"currency"`
+	MaxItemPricePaise          *uint64               `json:"max_item_price_paise"`
+	MaxTotalExpenditurePaise   *uint64               `json:"max_total_expenditure_paise"`
+	SpentPaiseAtAuthorization  *uint64               `json:"spent_paise_at_authorization"`
+	HeldPaiseAtAuthorization   *uint64               `json:"held_paise_at_authorization"`
+	MaxQuantityPerTx           *uint32               `json:"max_quantity_per_tx"`
+	MaxCumulativeQuantity      *uint32               `json:"max_cumulative_quantity"`
+	QtyBoughtAtAuthorization   *uint32               `json:"qty_bought_at_authorization"`
+	QtyHeldAtAuthorization     *uint32               `json:"qty_held_at_authorization"`
+	VelocityPolicy             *VelocityPolicy       `json:"velocity_policy"`
+	MerchantRestrictions       *MerchantRestrictions `json:"merchant_restrictions"`
+	ValidFrom                  *string               `json:"valid_from"`
+	ValidUntil                 *string               `json:"valid_until"`
+	PermitTTLSecs              *int64                `json:"permit_ttl_secs"`
 }
 
 type VelocityPolicy struct {
@@ -159,19 +159,19 @@ type MerchantRestrictions struct {
 
 // AP2EvidenceSection (Section D).
 type AP2EvidenceSection struct {
-	Present                bool              `json:"present"`
-	Protocol               string            `json:"protocol"`
-	SpecVersion            string            `json:"spec_version"`
-	SpecCommit             string            `json:"spec_commit"`
-	AdapterContractVersion string            `json:"adapter_contract_version"`
-	FlowMode               *string           `json:"flow_mode"`
-	VerificationStatus     string            `json:"verification_status"`
-	VerifiedAt             *string           `json:"verified_at"`
-	VerificationErrorCodes []string          `json:"verification_error_codes"`
-	MandateVCTs            *AP2MandateVCTs   `json:"mandate_vcts"`
-	Bindings               *AP2Bindings      `json:"bindings"`
-	TrustAnchors           []AP2TrustAnchor  `json:"trust_anchors"`
-	Artifacts              []AP2Artifact     `json:"artifacts"`
+	Present                bool             `json:"present"`
+	Protocol               string           `json:"protocol"`
+	SpecVersion            string           `json:"spec_version"`
+	SpecCommit             string           `json:"spec_commit"`
+	AdapterContractVersion string           `json:"adapter_contract_version"`
+	FlowMode               *string          `json:"flow_mode"`
+	VerificationStatus     string           `json:"verification_status"`
+	VerifiedAt             *string          `json:"verified_at"`
+	VerificationErrorCodes []string         `json:"verification_error_codes"`
+	MandateVCTs            *AP2MandateVCTs  `json:"mandate_vcts"`
+	Bindings               *AP2Bindings     `json:"bindings"`
+	TrustAnchors           []AP2TrustAnchor `json:"trust_anchors"`
+	Artifacts              []AP2Artifact    `json:"artifacts"`
 }
 
 type AP2MandateVCTs struct {
@@ -194,11 +194,11 @@ type AP2Bindings struct {
 }
 
 type AP2TrustAnchor struct {
-	Role                   string  `json:"role"`
-	Kid                    *string `json:"kid"`
-	Kty                    string  `json:"kty"`
-	Crv                    string  `json:"crv"`
-	FingerprintSHA256B64   string  `json:"fingerprint_sha256_b64url"`
+	Role                 string  `json:"role"`
+	Kid                  *string `json:"kid"`
+	Kty                  string  `json:"kty"`
+	Crv                  string  `json:"crv"`
+	FingerprintSHA256B64 string  `json:"fingerprint_sha256_b64url"`
 }
 
 type AP2Artifact struct {
@@ -239,21 +239,21 @@ type RuleEvaluationRecord struct {
 
 // PriceEvidenceSection (Section F).
 type PriceEvidenceSection struct {
-	Currency                    string          `json:"currency"`
-	OriginalQuotedAmountMinor   uint64          `json:"original_quoted_amount_minor"`
-	MerchantCheckoutAmountMinor uint64          `json:"merchant_checkout_amount_minor"`
-	DifferenceMinor             int64           `json:"difference_minor"`
-	DriftBpsTruncated           *uint64         `json:"drift_bps_truncated"`
-	HasFractionalBpsRemainder   *bool           `json:"has_fractional_bps_remainder"`
-	MaxAllowedDriftBps          *uint32         `json:"max_allowed_drift_bps"`
-	DriftExceedsThreshold       *bool           `json:"drift_exceeds_threshold"`
-	BreakdownValid              bool            `json:"breakdown_valid"`
-	HasUndisclosedFees          bool            `json:"has_undisclosed_fees"`
-	CheckoutArtifactRef         *string         `json:"checkout_artifact_ref"`
-	SellerQuoteID               *string         `json:"seller_quote_id"`
-	SellerQuoteDigestSHA256     *string         `json:"seller_quote_digest_sha256"`
+	Currency                    string            `json:"currency"`
+	OriginalQuotedAmountMinor   uint64            `json:"original_quoted_amount_minor"`
+	MerchantCheckoutAmountMinor uint64            `json:"merchant_checkout_amount_minor"`
+	DifferenceMinor             int64             `json:"difference_minor"`
+	DriftBpsTruncated           *uint64           `json:"drift_bps_truncated"`
+	HasFractionalBpsRemainder   *bool             `json:"has_fractional_bps_remainder"`
+	MaxAllowedDriftBps          *uint32           `json:"max_allowed_drift_bps"`
+	DriftExceedsThreshold       *bool             `json:"drift_exceeds_threshold"`
+	BreakdownValid              bool              `json:"breakdown_valid"`
+	HasUndisclosedFees          bool              `json:"has_undisclosed_fees"`
+	CheckoutArtifactRef         *string           `json:"checkout_artifact_ref"`
+	SellerQuoteID               *string           `json:"seller_quote_id"`
+	SellerQuoteDigestSHA256     *string           `json:"seller_quote_digest_sha256"`
 	LineItems                   []json.RawMessage `json:"line_items"`
-	PriceBreakdown              json.RawMessage `json:"price_breakdown"`
+	PriceBreakdown              json.RawMessage   `json:"price_breakdown"`
 }
 
 // UserDecisionSection (Section G).
@@ -314,14 +314,14 @@ type MissingArtifact struct {
 
 // IntegrityEnvelope holds canonical hash, event-chain summary, and optional Ed25519 signature.
 type IntegrityEnvelope struct {
-	Canonicalization     string             `json:"canonicalization"`
-	HashAlgorithm        string             `json:"hash_algorithm"`
-	PayloadDigestSHA256  string             `json:"payload_digest_sha256"`
-	EventChainHeadHash   *string            `json:"event_chain_head_hash"`
-	EventChainLength     int                `json:"event_chain_length"`
-	EventChainVerified   bool               `json:"event_chain_verified"`
-	SigningStatus        string             `json:"signing_status"`
-	Signature            *SignatureEnvelope `json:"signature"`
+	Canonicalization    string             `json:"canonicalization"`
+	HashAlgorithm       string             `json:"hash_algorithm"`
+	PayloadDigestSHA256 string             `json:"payload_digest_sha256"`
+	EventChainHeadHash  *string            `json:"event_chain_head_hash"`
+	EventChainLength    int                `json:"event_chain_length"`
+	EventChainVerified  bool               `json:"event_chain_verified"`
+	SigningStatus       string             `json:"signing_status"`
+	Signature           *SignatureEnvelope `json:"signature"`
 }
 
 type SignatureEnvelope struct {

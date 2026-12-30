@@ -1,11 +1,13 @@
 /target
 /dist
 /.venv
+/gateway/payguard-gateway.exe
 __pycache__/
 *.py[cod]
 .pytest_cache/
 .ruff_cache/
 .logs/
+.temp-ap2-runtime/
 *.egg-info/
 .DS_Store
 Thumbs.db

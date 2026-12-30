@@ -104,16 +104,56 @@ impl RuleTrace {
     pub fn new(trusted_now: i64) -> Self {
         let evaluated_at = format_utc_timestamp(trusted_now);
         let defs: [(u8, &str, &str); 10] = [
-            (1, RULE_1_AGENT_AUTHENTICATION, "Agent authentication and identity binding"),
-            (6, RULE_6_IDEMPOTENCY_PROTECTION, "Idempotency key and request fingerprint check"),
-            (8, RULE_8_PROMPT_INJECTION_RESISTANCE, "Untrusted context override marker check"),
-            (2, RULE_2_MISSION_VALIDITY, "Mission status, window, version, approval, and currency"),
-            (3, RULE_3_PRICE_BREAKDOWN_AND_DRIFT, "Integer price breakdown, fees, and drift check"),
-            (4, RULE_4_MERCHANT_AND_PAYEE_VERIFICATION, "Merchant domain, verification, payee, and seller quote"),
-            (5, RULE_5_QUANTITY_AND_BUDGET, "Per-item, per-tx, and cumulative quantity and budget limits"),
-            (9, RULE_9_AP2_CRYPTOGRAPHIC_VERIFICATION, "Fail-closed AP2 mandate and receipt verification"),
-            (10, RULE_10_VELOCITY_AND_RISK, "Sliding-window velocity and external risk evaluation"),
-            (7, RULE_7_APPROVAL_BINDING, "Single-use transaction-bound human approval check"),
+            (
+                1,
+                RULE_1_AGENT_AUTHENTICATION,
+                "Agent authentication and identity binding",
+            ),
+            (
+                6,
+                RULE_6_IDEMPOTENCY_PROTECTION,
+                "Idempotency key and request fingerprint check",
+            ),
+            (
+                8,
+                RULE_8_PROMPT_INJECTION_RESISTANCE,
+                "Untrusted context override marker check",
+            ),
+            (
+                2,
+                RULE_2_MISSION_VALIDITY,
+                "Mission status, window, version, approval, and currency",
+            ),
+            (
+                3,
+                RULE_3_PRICE_BREAKDOWN_AND_DRIFT,
+                "Integer price breakdown, fees, and drift check",
+            ),
+            (
+                4,
+                RULE_4_MERCHANT_AND_PAYEE_VERIFICATION,
+                "Merchant domain, verification, payee, and seller quote",
+            ),
+            (
+                5,
+                RULE_5_QUANTITY_AND_BUDGET,
+                "Per-item, per-tx, and cumulative quantity and budget limits",
+            ),
+            (
+                9,
+                RULE_9_AP2_CRYPTOGRAPHIC_VERIFICATION,
+                "Fail-closed AP2 mandate and receipt verification",
+            ),
+            (
+                10,
+                RULE_10_VELOCITY_AND_RISK,
+                "Sliding-window velocity and external risk evaluation",
+            ),
+            (
+                7,
+                RULE_7_APPROVAL_BINDING,
+                "Single-use transaction-bound human approval check",
+            ),
         ];
         let rules = defs
             .into_iter()
@@ -795,9 +835,7 @@ pub fn build_evidence_snapshot(ctx: EvidenceSnapshotInput<'_>) -> EvidenceSnapsh
                 .ap2_response
                 .map(|r| r.error_codes.clone())
                 .unwrap_or_default();
-            let ev = ctx
-                .ap2_response
-                .and_then(|r| r.extracted_evidence.as_ref());
+            let ev = ctx.ap2_response.and_then(|r| r.extracted_evidence.as_ref());
             let receipt_verified = ev.and_then(|e| e.receipt_verified);
             let verified_ts = if ctx.ap2_verifier_unavailable {
                 None
@@ -871,11 +909,8 @@ pub fn build_evidence_snapshot(ctx: EvidenceSnapshotInput<'_>) -> EvidenceSnapsh
     let quoted = ctx.request.expected_total_paise;
     let checkout_amt = ctx.request.price_breakdown.final_payable_paise;
     let diff_i128 = i128::from(checkout_amt) - i128::from(quoted);
-    let diff_minor = i64::try_from(diff_i128).unwrap_or(if diff_i128 < 0 {
-        i64::MIN
-    } else {
-        i64::MAX
-    });
+    let diff_minor =
+        i64::try_from(diff_i128).unwrap_or(if diff_i128 < 0 { i64::MIN } else { i64::MAX });
     let max_bps = ctx.mission.map(|m| m.max_price_drift_bps);
     let (drift_bps_truncated, has_frac, drift_exceeds) = match max_bps {
         Some(limit) if quoted > 0 => match evaluate_price_drift(quoted, checkout_amt, limit) {
@@ -1045,7 +1080,9 @@ fn is_valid_rfc3339_utc(s: &str) -> bool {
 }
 
 fn is_hex_len(s: &str, len: usize) -> bool {
-    s.len() == len && s.bytes().all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+    s.len() == len
+        && s.bytes()
+            .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
 }
 
 fn check_event_chain(events: &[Value], integrity: &Map<String, Value>) -> CheckDetail {
@@ -1148,7 +1185,10 @@ fn check_event_chain(events: &[Value], integrity: &Map<String, Value>) -> CheckD
     CheckDetail {
         name: "event_hash_chain".to_string(),
         status: CheckStatus::Pass,
-        detail: format!("Verified {} sequential event(s) via RFC 8785 SHA-256 chain.", events.len()),
+        detail: format!(
+            "Verified {} sequential event(s) via RFC 8785 SHA-256 chain.",
+            events.len()
+        ),
     }
 }
 
@@ -1184,7 +1224,9 @@ pub fn verify_vpeb_json(
     };
 
     let Some(root_obj) = root_val.as_object() else {
-        report.errors.push("root VPEB document must be a JSON object".to_string());
+        report
+            .errors
+            .push("root VPEB document must be a JSON object".to_string());
         return report;
     };
 
@@ -1209,12 +1251,14 @@ pub fn verify_vpeb_json(
     let gen_at = root_obj.get("generated_at").and_then(|v| v.as_str());
     if !gen_at.map(is_valid_rfc3339_utc).unwrap_or(false) {
         schema_ok = false;
-        report
-            .errors
-            .push("generated_at must be a valid RFC 3339 UTC timestamp ending with 'Z'".to_string());
+        report.errors.push(
+            "generated_at must be a valid RFC 3339 UTC timestamp ending with 'Z'".to_string(),
+        );
     }
     let Some(ev_obj) = root_obj.get("evidence").and_then(|v| v.as_object()) else {
-        report.errors.push("missing required 'evidence' object".to_string());
+        report
+            .errors
+            .push("missing required 'evidence' object".to_string());
         report.checks.push(CheckDetail {
             name: "schema_version".to_string(),
             status: CheckStatus::Fail,
@@ -1323,7 +1367,9 @@ pub fn verify_vpeb_json(
             }
         }
         Err(e) => {
-            report.errors.push(format!("RFC 8785 canonicalization failed: {e}"));
+            report
+                .errors
+                .push(format!("RFC 8785 canonicalization failed: {e}"));
             report.checks.push(CheckDetail {
                 name: "rfc8785_canonicalization".to_string(),
                 status: CheckStatus::Fail,
@@ -1362,10 +1408,7 @@ pub fn verify_vpeb_json(
                 .get("original_content")
                 .and_then(|v| v.as_str())
                 .unwrap_or("");
-            let want_hex = art
-                .get("sha256_hex")
-                .and_then(|v| v.as_str())
-                .unwrap_or("");
+            let want_hex = art.get("sha256_hex").and_then(|v| v.as_str()).unwrap_or("");
             let want_b64 = art
                 .get("sha256_b64url")
                 .and_then(|v| v.as_str())
@@ -1380,7 +1423,10 @@ pub fn verify_vpeb_json(
             report.checks.push(CheckDetail {
                 name: "artifact_hashes".to_string(),
                 status: CheckStatus::Pass,
-                detail: format!("Verified SHA-256 digests for {} AP2 artifact(s).", artifacts.len()),
+                detail: format!(
+                    "Verified SHA-256 digests for {} AP2 artifact(s).",
+                    artifacts.len()
+                ),
             });
         } else {
             for msg in &bad {
@@ -1463,11 +1509,8 @@ pub fn verify_vpeb_json(
         ),
     });
 
-    report.valid = !report
-        .checks
-        .iter()
-        .any(|c| c.status == CheckStatus::Fail)
-        && report.errors.is_empty();
+    report.valid =
+        !report.checks.iter().any(|c| c.status == CheckStatus::Fail) && report.errors.is_empty();
     report
 }
 
@@ -1492,7 +1535,10 @@ fn verify_ed25519_signature(
         .get("signature_hex")
         .and_then(|v| v.as_str())
         .unwrap_or("");
-    let key_id = sig.get("key_id").and_then(|v| v.as_str()).unwrap_or("unknown");
+    let key_id = sig
+        .get("key_id")
+        .and_then(|v| v.as_str())
+        .unwrap_or("unknown");
 
     let (Ok(digest_bytes), Ok(pub_bytes), Ok(sig_bytes)) = (
         hex::decode(declared_digest_hex),
@@ -1548,7 +1594,9 @@ fn verify_ed25519_signature(
         CheckDetail {
             name: "digital_signature".to_string(),
             status: CheckStatus::Pass,
-            detail: format!("Verified Ed25519 signature against trusted public key (key_id={key_id})."),
+            detail: format!(
+                "Verified Ed25519 signature against trusted public key (key_id={key_id})."
+            ),
         }
     } else {
         CheckDetail {

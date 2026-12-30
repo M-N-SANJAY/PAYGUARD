@@ -4,8 +4,10 @@ import {
   computeDriftBps,
   computeRemainingPaise,
   formatBpsPercent,
+  formatMinorAmount,
   formatPaiseINR,
   parseINRToPaise,
+  parseMajorToMinor,
 } from '../utils/money';
 import { buildPermitLifecycle } from '../utils/format';
 
@@ -33,6 +35,16 @@ describe('integer-exact INR money utilities', () => {
     expect(formatPaiseINR(45000, { signed: true })).toBe('+₹450');
     expect(formatPaiseINR(-45000)).toBe('-₹450');
     expect(formatPaiseINR(12500000)).toBe('₹1,25,000');
+  });
+
+  it('formats and parses USD/EUR AP2 minor-unit amounts without floats', () => {
+    expect(formatMinorAmount(19900, 'USD')).toBe('$199.00');
+    expect(formatMinorAmount(123456, 'USD')).toBe('$1,234.56');
+    expect(formatMinorAmount(500, 'USD', { signed: true })).toBe('+$5.00');
+    expect(formatMinorAmount(2599, 'EUR')).toBe('€25.99');
+    expect(formatMinorAmount(120000, 'INR')).toBe('₹1,200');
+    expect(parseMajorToMinor('$199.99', 'USD')).toEqual({ ok: true, paise: 19999 });
+    expect(parseMajorToMinor('€19.99', 'EUR')).toEqual({ ok: true, paise: 1999 });
   });
 
   it('computes budget remaining, percent, bps, and drift accurately', () => {

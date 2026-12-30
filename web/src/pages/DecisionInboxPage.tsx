@@ -5,7 +5,7 @@ import { useApp } from '../context/AppContext';
 import { PageHeader } from '../components/ui/PageHeader';
 import { StatusBadge } from '../components/ui/StatusBadge';
 import { EmptyState } from '../components/ui/Feedback';
-import { formatPaiseINR } from '../utils/money';
+import { formatMinorAmount } from '../utils/money';
 import { formatShortTimeIST } from '../utils/format';
 
 export const DecisionInboxPage: React.FC = () => {
@@ -65,6 +65,7 @@ export const DecisionInboxPage: React.FC = () => {
                 <div className="flex flex-col gap-space-1.5 min-w-0">
                   <div className="flex flex-wrap items-center gap-space-2">
                     <h2 className="font-title text-title-lg text-on-surface">{item.merchant_name}</h2>
+                    {item.ap2_status === 'VERIFIED' && <StatusBadge tone="teal">AP2 Verified</StatusBadge>}
                     <StatusBadge tone="warning">Approval required</StatusBadge>
                   </div>
                   <p className="font-body text-body-md text-on-surface">{item.summary}</p>
@@ -76,11 +77,11 @@ export const DecisionInboxPage: React.FC = () => {
                 <div className="flex items-center justify-between sm:justify-end gap-space-6 shrink-0">
                   <div className="sm:text-right">
                     <span className="font-mono text-mono-lg text-on-surface tabular-nums block">
-                      {formatPaiseINR(item.requested_amount_paise)}
+                      {formatMinorAmount(item.requested_amount_paise, item.currency)}
                     </span>
                     {item.quoted_amount_paise !== undefined && (
                       <span className="font-mono text-mono-sm text-on-surface-variant tabular-nums block">
-                        Quoted {formatPaiseINR(item.quoted_amount_paise)}
+                        Quoted {formatMinorAmount(item.quoted_amount_paise, item.currency)}
                       </span>
                     )}
                   </div>

@@ -35,15 +35,15 @@ func TestRFC8785CrossCheckWithRust(t *testing.T) {
 func makeSampleSnapshotJSON(t *testing.T, txID string, permitID string) json.RawMessage {
 	t.Helper()
 	raw, err := json.Marshal(map[string]any{
-		"schema_version":               evidence.SchemaVersion,
-		"evaluated_at":                 "2026-12-30T00:00:00Z",
-		"request_fingerprint_sha256":   "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-		"idempotency_key":              "IDEM_" + txID,
-		"tx_id":                        txID,
-		"claimed_agent_id":             "AGENT_001",
-		"authenticated_agent_id":       "AGENT_001",
-		"checkout_hash":                "chk_" + txID,
-		"tx_quantity":                  1,
+		"schema_version":             evidence.SchemaVersion,
+		"evaluated_at":               "2026-12-30T00:00:00Z",
+		"request_fingerprint_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+		"idempotency_key":            "IDEM_" + txID,
+		"tx_id":                      txID,
+		"claimed_agent_id":           "AGENT_001",
+		"authenticated_agent_id":     "AGENT_001",
+		"checkout_hash":              "chk_" + txID,
+		"tx_quantity":                1,
 		"mission_snapshot": map[string]any{
 			"present":                       true,
 			"mission_id":                    "MIS_1",

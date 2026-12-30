@@ -8,7 +8,7 @@ import { FocusedShell } from '../components/layout/FocusedShell';
 import { Button } from '../components/ui/Button';
 import { StatusBadge } from '../components/ui/StatusBadge';
 import { EmptyState, ErrorBanner, LoadingState } from '../components/ui/Feedback';
-import { computeDriftBps, formatBpsPercent, formatPaiseINR } from '../utils/money';
+import { computeDriftBps, formatBpsPercent, formatMinorAmount } from '../utils/money';
 import { formatTimestampIST, mapPaymentAttemptToActivity } from '../utils/format';
 import type { ActivityRecord } from '../types/domain';
 
@@ -143,11 +143,11 @@ export const PaymentDecisionPage: React.FC = () => {
       }
       updateActivityRecord(record.tx_id, (prev) => ({
         ...prev,
-        outcome: 'completed',
-        decision: 'ALLOW',
+        outcome: mode === 'live' ? 'awaiting' : 'completed',
+        decision: mode === 'live' ? 'ASK_USER' : 'ALLOW',
         backend_state: mode === 'live' ? 'APPROVAL_RECORDED' : 'APPROVED_FIXTURE',
         allow_step_up_approval: false,
-        summary: `Single-use approval recorded for ${formatPaiseINR(record.requested_amount_paise)}.`,
+        summary: `Single-use approval recorded for ${formatMinorAmount(record.requested_amount_paise, record.currency)}.`,
       }));
       setResolved('approved');
       setConfirming(false);
@@ -214,7 +214,7 @@ export const PaymentDecisionPage: React.FC = () => {
             <span className="font-label text-label-md text-on-surface-variant">AI quoted amount</span>
             <span className="font-mono text-mono-lg text-on-surface tabular-nums">
               {record.quoted_amount_paise !== undefined
-                ? formatPaiseINR(record.quoted_amount_paise)
+                ? formatMinorAmount(record.quoted_amount_paise, record.currency)
                 : 'Unavailable'}
             </span>
             <span className="font-body text-body-sm text-on-surface-variant">Original quote</span>
@@ -222,14 +222,14 @@ export const PaymentDecisionPage: React.FC = () => {
           <div className="p-space-6 flex flex-col gap-space-1">
             <span className="font-label text-label-md text-on-surface-variant">Merchant checkout amount</span>
             <span className="font-mono text-mono-lg text-on-surface tabular-nums">
-              {formatPaiseINR(record.requested_amount_paise)}
+              {formatMinorAmount(record.requested_amount_paise, record.currency)}
             </span>
             <span className="font-body text-body-sm text-on-surface-variant">Requested at payment</span>
           </div>
           <div className="p-space-6 flex flex-col gap-space-1 bg-warning-container/45">
             <span className="font-label text-label-md text-on-warning-container">Difference</span>
             <span className="font-mono text-mono-lg text-on-warning-container tabular-nums">
-              {diffPaise !== null ? formatPaiseINR(diffPaise, { signed: true }) : '—'}
+              {diffPaise !== null ? formatMinorAmount(diffPaise, record.currency, { signed: true }) : '—'}
             </span>
             <span className="font-body text-body-sm text-on-warning-container tabular-nums">
               {driftBps !== null ? `${driftBps >= 0 ? '+' : ''}${(driftBps / 100).toFixed(1)}% vs quote` : 'No quote available'}
@@ -308,7 +308,7 @@ export const PaymentDecisionPage: React.FC = () => {
               <p className="font-body text-body-sm text-on-surface-variant">
                 A single-use approval applies only to this {record.merchant_name} checkout of{' '}
                 <span className="font-mono font-medium text-on-surface tabular-nums">
-                  {formatPaiseINR(record.requested_amount_paise)}
+                  {formatMinorAmount(record.requested_amount_paise, record.currency)}
                 </span>
                 . It does not change your {record.mission_name} Mission limit.
               </p>
@@ -328,7 +328,7 @@ export const PaymentDecisionPage: React.FC = () => {
                 <p className="font-body text-body-sm text-on-surface-variant">
                   This approval binds strictly to transaction <span className="font-mono">{record.tx_id}</span> for{' '}
                   <span className="font-mono font-medium text-on-surface tabular-nums">
-                    {formatPaiseINR(record.requested_amount_paise)}
+                    {formatMinorAmount(record.requested_amount_paise, record.currency)}
                   </span>{' '}
                   at {record.merchant_name} ({record.merchant_domain}).
                   {mode === 'live' ? ' Your authenticated session is sent to the PAYGUARD backend; no token is generated in your browser.' : ' (Development fixture simulation — no live payment occurs.)'}
@@ -343,7 +343,7 @@ export const PaymentDecisionPage: React.FC = () => {
                 Cancel payment
               </Button>
               <Button variant="warning" onClick={() => void handleConfirmApprove()} disabled={busy}>
-                {busy ? 'Submitting approval...' : `Confirm ${formatPaiseINR(record.requested_amount_paise)} approval`}
+                {busy ? 'Submitting approval...' : `Confirm ${formatMinorAmount(record.requested_amount_paise, record.currency)} approval`}
               </Button>
             </div>
           </div>
@@ -360,8 +360,8 @@ export const PaymentDecisionPage: React.FC = () => {
                 </h3>
                 <p className="font-body text-body-sm text-on-surface-variant">
                   {resolved === 'cancelled'
-                    ? `${record.agent_name} will not receive approval for ${formatPaiseINR(record.requested_amount_paise)}.`
-                    : `Bound strictly to ${record.tx_id} for ${formatPaiseINR(record.requested_amount_paise)}.`}
+                    ? `${record.agent_name} will not receive approval for ${formatMinorAmount(record.requested_amount_paise, record.currency)}.`
+                    : `Bound strictly to ${record.tx_id} for ${formatMinorAmount(record.requested_amount_paise, record.currency)}. Ready for the assistant to resume execution.`}
                 </p>
               </div>
             </div>

@@ -1,13 +1,18 @@
 use std::process::Command;
 
-use payguard_core::fixtures::{agent_001_credential, base_valid_request, build_default_engine, BASE_EVAL_TS};
-use payguard_core::{rfc8785_sha256_hex, rfc8785_value_sha256_hex, GENESIS_EVENT_HASH_HEX, VPEB_SCHEMA_VERSION};
+use payguard_core::fixtures::{
+    agent_001_credential, base_valid_request, build_default_engine, BASE_EVAL_TS,
+};
+use payguard_core::{
+    rfc8785_sha256_hex, rfc8785_value_sha256_hex, GENESIS_EVENT_HASH_HEX, VPEB_SCHEMA_VERSION,
+};
 use serde_json::{json, Value};
 
 fn make_bundle(tx_id: &str, idem: &str) -> Value {
     let mut engine = build_default_engine();
     let req = base_valid_request(tx_id, idem);
-    let (resp, snap) = engine.evaluate_at_with_evidence(&agent_001_credential(), &req, BASE_EVAL_TS);
+    let (resp, snap) =
+        engine.evaluate_at_with_evidence(&agent_001_credential(), &req, BASE_EVAL_TS);
     let permit_id = resp.permit.as_ref().map(|p| p.permit_id.clone());
     let mut ev1 = json!({
         "event_id": format!("evt-{tx_id}-1"),
@@ -22,7 +27,9 @@ fn make_bundle(tx_id: &str, idem: &str) -> Value {
         "prev_event_hash": GENESIS_EVENT_HASH_HEX
     });
     let ev_hash = rfc8785_sha256_hex(&ev1).unwrap();
-    ev1.as_object_mut().unwrap().insert("event_hash".to_string(), Value::String(ev_hash.clone()));
+    ev1.as_object_mut()
+        .unwrap()
+        .insert("event_hash".to_string(), Value::String(ev_hash.clone()));
 
     let evidence = json!({
         "transaction": {
@@ -125,7 +132,10 @@ fn make_bundle(tx_id: &str, idem: &str) -> Value {
 #[test]
 fn cli_evidence_verify_json_ndjson_and_tampered() {
     let bin = env!("CARGO_BIN_EXE_payguard");
-    let tmp = std::env::temp_dir().join(format!("payguard_vpeb_cli_{}", uuid::Uuid::new_v4().simple()));
+    let tmp = std::env::temp_dir().join(format!(
+        "payguard_vpeb_cli_{}",
+        uuid::Uuid::new_v4().simple()
+    ));
     std::fs::create_dir_all(&tmp).unwrap();
 
     let b1 = make_bundle("TX_CLI_1", "IDEM_CLI_1");
@@ -138,7 +148,11 @@ fn cli_evidence_verify_json_ndjson_and_tampered() {
         .output()
         .unwrap();
     let stdout = String::from_utf8_lossy(&out.stdout);
-    assert!(out.status.success(), "stdout={stdout} stderr={}", String::from_utf8_lossy(&out.stderr));
+    assert!(
+        out.status.success(),
+        "stdout={stdout} stderr={}",
+        String::from_utf8_lossy(&out.stderr)
+    );
     assert!(stdout.contains("INTEGRITY VALID"));
     assert!(stdout.contains("NOT_PERFORMED"));
     assert!(stdout.contains("HASH_ONLY"));
@@ -146,11 +160,20 @@ fn cli_evidence_verify_json_ndjson_and_tampered() {
     let ndjson_path = tmp.join("PAYGUARD_EVIDENCE_BULK.ndjson");
     std::fs::write(
         &ndjson_path,
-        format!("{}\n{}\n", serde_json::to_string(&b1).unwrap(), serde_json::to_string(&b2).unwrap()),
+        format!(
+            "{}\n{}\n",
+            serde_json::to_string(&b1).unwrap(),
+            serde_json::to_string(&b2).unwrap()
+        ),
     )
     .unwrap();
     let out_nd = Command::new(bin)
-        .args(["evidence", "verify", ndjson_path.to_str().unwrap(), "--json"])
+        .args([
+            "evidence",
+            "verify",
+            ndjson_path.to_str().unwrap(),
+            "--json",
+        ])
         .output()
         .unwrap();
     assert!(out_nd.status.success());

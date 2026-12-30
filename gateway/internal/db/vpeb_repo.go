@@ -352,18 +352,18 @@ func (r *PostgresRepository) queryEvidenceAttempts(ctx context.Context, whereSQL
 	var results []StoredEvidenceBundleData
 	for rows.Next() {
 		var (
-			d               StoredEvidenceBundleData
-			amount          int64
-			qty             int32
-			bundleID        *string
-			snapJSON        []byte
-			canonSnapBytes  []byte
-			snapSHA256      []byte
-			agentStatus     *string
-			grantID         *string
-			grantScope      *string
-			grantRevoked    *bool
-			grantExpiresAt  *time.Time
+			d              StoredEvidenceBundleData
+			amount         int64
+			qty            int32
+			bundleID       *string
+			snapJSON       []byte
+			canonSnapBytes []byte
+			snapSHA256     []byte
+			agentStatus    *string
+			grantID        *string
+			grantScope     *string
+			grantRevoked   *bool
+			grantExpiresAt *time.Time
 		)
 		if err := rows.Scan(
 			&d.Meta.AttemptID, &d.Meta.TxID, &d.Meta.AgentID, &d.Meta.MissionID, &d.OwnerUserID,

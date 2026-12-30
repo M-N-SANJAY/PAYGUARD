@@ -50,51 +50,51 @@ type AttemptStateMeta struct {
 
 // rustSnapshotMirror decodes the exact non-secret snapshot emitted by Rust `build_evidence_snapshot`.
 type rustSnapshotMirror struct {
-	SchemaVersion           string                   `json:"schema_version"`
-	EvaluatedAt             string                   `json:"evaluated_at"`
-	RequestFingerprintSHA256 string                  `json:"request_fingerprint_sha256"`
-	IdempotencyKey          string                   `json:"idempotency_key"`
-	TxID                    string                   `json:"tx_id"`
-	ClaimedAgentID          string                   `json:"claimed_agent_id"`
-	AuthenticatedAgentID    *string                  `json:"authenticated_agent_id"`
-	CheckoutHash            string                   `json:"checkout_hash"`
-	TxQuantity              uint32                   `json:"tx_quantity"`
-	AgentAP2JWKFingerprint  *string                  `json:"agent_ap2_jwk_fingerprint"`
-	MissionSnapshot         MissionSection           `json:"mission_snapshot"`
-	MerchantSnapshot        rustMerchantSnapMirror   `json:"merchant_snapshot"`
-	AP2Evidence             AP2EvidenceSection       `json:"ap2_evidence"`
-	PolicyEvaluation        PolicyEvaluationSection  `json:"policy_evaluation"`
-	PriceEvidence           PriceEvidenceSection     `json:"price_evidence"`
-	UserDecision            UserDecisionSection      `json:"user_decision"`
-	PermitSummary           *rustPermitSummaryMirror `json:"permit_summary"`
-	SnapshotDigestSHA256    string                   `json:"snapshot_digest_sha256"`
+	SchemaVersion            string                   `json:"schema_version"`
+	EvaluatedAt              string                   `json:"evaluated_at"`
+	RequestFingerprintSHA256 string                   `json:"request_fingerprint_sha256"`
+	IdempotencyKey           string                   `json:"idempotency_key"`
+	TxID                     string                   `json:"tx_id"`
+	ClaimedAgentID           string                   `json:"claimed_agent_id"`
+	AuthenticatedAgentID     *string                  `json:"authenticated_agent_id"`
+	CheckoutHash             string                   `json:"checkout_hash"`
+	TxQuantity               uint32                   `json:"tx_quantity"`
+	AgentAP2JWKFingerprint   *string                  `json:"agent_ap2_jwk_fingerprint"`
+	MissionSnapshot          MissionSection           `json:"mission_snapshot"`
+	MerchantSnapshot         rustMerchantSnapMirror   `json:"merchant_snapshot"`
+	AP2Evidence              AP2EvidenceSection       `json:"ap2_evidence"`
+	PolicyEvaluation         PolicyEvaluationSection  `json:"policy_evaluation"`
+	PriceEvidence            PriceEvidenceSection     `json:"price_evidence"`
+	UserDecision             UserDecisionSection      `json:"user_decision"`
+	PermitSummary            *rustPermitSummaryMirror `json:"permit_summary"`
+	SnapshotDigestSHA256     string                   `json:"snapshot_digest_sha256"`
 }
 
 type rustMerchantSnapMirror struct {
-	MerchantID          string         `json:"merchant_id"`
-	DisplayName         *string        `json:"display_name"`
-	CanonicalDomain     *string        `json:"canonical_domain"`
-	CheckoutDomain      string         `json:"checkout_domain"`
-	PayeeID             string         `json:"payee_id"`
-	RegisteredPayeeID   *string        `json:"registered_payee_id"`
-	VerificationStatus  string         `json:"verification_status"`
-	PreviouslyPaid      *bool          `json:"previously_paid"`
-	KeyReferences       []KeyReference `json:"key_references"`
-	SellerQuoteID       *string        `json:"seller_quote_id"`
-	SellerQuoteDigest   *string        `json:"seller_quote_digest_sha256"`
+	MerchantID         string         `json:"merchant_id"`
+	DisplayName        *string        `json:"display_name"`
+	CanonicalDomain    *string        `json:"canonical_domain"`
+	CheckoutDomain     string         `json:"checkout_domain"`
+	PayeeID            string         `json:"payee_id"`
+	RegisteredPayeeID  *string        `json:"registered_payee_id"`
+	VerificationStatus string         `json:"verification_status"`
+	PreviouslyPaid     *bool          `json:"previously_paid"`
+	KeyReferences      []KeyReference `json:"key_references"`
+	SellerQuoteID      *string        `json:"seller_quote_id"`
+	SellerQuoteDigest  *string        `json:"seller_quote_digest_sha256"`
 }
 
 type rustPermitSummaryMirror struct {
-	PermitID             string  `json:"permit_id"`
-	MissionVersion       uint64  `json:"mission_version"`
-	MissionDigestHex     string  `json:"mission_digest_hex"`
-	AuthorizedAmountPaise uint64 `json:"authorized_amount_paise"`
-	Currency             string  `json:"currency"`
-	CheckoutHash         string  `json:"checkout_hash"`
-	SellerQuoteDigestHex *string `json:"seller_quote_digest_hex"`
-	IssuedAt             string  `json:"issued_at"`
-	ExpiresAt            string  `json:"expires_at"`
-	SigningKeyID         string  `json:"signing_key_id"`
+	PermitID              string  `json:"permit_id"`
+	MissionVersion        uint64  `json:"mission_version"`
+	MissionDigestHex      string  `json:"mission_digest_hex"`
+	AuthorizedAmountPaise uint64  `json:"authorized_amount_paise"`
+	Currency              string  `json:"currency"`
+	CheckoutHash          string  `json:"checkout_hash"`
+	SellerQuoteDigestHex  *string `json:"seller_quote_digest_hex"`
+	IssuedAt              string  `json:"issued_at"`
+	ExpiresAt             string  `json:"expires_at"`
+	SigningKeyID          string  `json:"signing_key_id"`
 }
 
 func formatTimePtr(t *time.Time) *string {
@@ -368,6 +368,14 @@ func BuildEvidencePayload(meta AttemptStateMeta) (EvidencePayload, error) {
 				if a.Role == "PAYMENT_RECEIPT" || a.Role == "CHECKOUT_RECEIPT" {
 					hasReceipt = true
 					break
+				}
+			}
+			if !hasReceipt {
+				for _, ev := range events {
+					if ev.EventType == "AP2_RECEIPT_RECORDED" {
+						hasReceipt = true
+						break
+					}
 				}
 			}
 			if !hasReceipt {

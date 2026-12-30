@@ -18,7 +18,7 @@ import {
   requestEvidenceExport,
   type EvidenceDryRunSummary,
 } from '../../services/evidenceService';
-import { formatPaiseINR } from '../../utils/money';
+import { formatMinorAmount } from '../../utils/money';
 import type {
   ActivityRecord,
   AppMode,
@@ -459,7 +459,7 @@ export const ExportEvidenceModal: React.FC<ExportEvidenceModalProps> = ({
                 ) : (
                   availableRecords.map((r) => (
                     <option key={r.tx_id} value={r.tx_id}>
-                      {r.merchant_name} — {formatPaiseINR(r.requested_amount_paise)} ({r.permit_id ?? r.tx_id})
+                      {r.merchant_name} — {formatMinorAmount(r.requested_amount_paise, r.currency)} ({r.permit_id ?? r.tx_id})
                     </option>
                   ))
                 )}

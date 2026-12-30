@@ -8,9 +8,9 @@ import { Button } from '../components/ui/Button';
 import { ErrorBanner } from '../components/ui/Feedback';
 import {
   formatBpsPercent,
-  formatPaiseINR,
+  formatMinorAmount,
   paiseToInputString,
-  parseINRToPaise,
+  parseMajorToMinor,
 } from '../utils/money';
 import type { MissionView } from '../types/api';
 
@@ -42,12 +42,14 @@ export const MissionFormPage: React.FC = () => {
   const [expiryDays, setExpiryDays] = useState('7');
   const [verifiedOnly, setVerifiedOnly] = useState(existing?.verified_merchants_only ?? true);
   const [driftBps, setDriftBps] = useState(String(existing?.max_price_drift_bps ?? 300));
+  const [currency, setCurrency] = useState(existing?.currency ?? 'INR');
+  const [requireAp2, setRequireAp2] = useState(existing?.require_ap2_evidence ?? false);
   const [requireQuote, setRequireQuote] = useState(existing?.require_seller_quote ?? true);
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
 
-  const parsedTotal = parseINRToPaise(maxTotalInput);
-  const parsedItem = parseINRToPaise(maxItemInput);
+  const parsedTotal = parseMajorToMinor(maxTotalInput, currency);
+  const parsedItem = parseMajorToMinor(maxItemInput, currency);
   const parsedDriftBps = Number.parseInt(driftBps, 10);
   const parsedTxLimit = Number.parseInt(txPerDay, 10);
   const parsedExpiryDays = Number.parseInt(expiryDays, 10);
@@ -103,6 +105,7 @@ export const MissionFormPage: React.FC = () => {
             max_item_price_paise: parsedItem.paise,
             verified_merchants_only: verifiedOnly,
             max_price_drift_bps: parsedDriftBps,
+            require_ap2_evidence: requireAp2,
             require_seller_quote: requireQuote,
           });
           upsertMission(updated);
@@ -112,7 +115,7 @@ export const MissionFormPage: React.FC = () => {
             mission_id: missionIdInput.trim(),
             agent_id: agentId.trim(),
             purpose: purpose.trim(),
-            currency: 'INR',
+            currency,
             max_total_paise: parsedTotal.paise,
             max_item_price_paise: parsedItem.paise,
             max_qty_per_tx: 5,
@@ -124,6 +127,7 @@ export const MissionFormPage: React.FC = () => {
             velocity_ask_after: parsedTxLimit,
             velocity_block_after: parsedTxLimit + 2,
             expires_in_seconds: parsedExpiryDays * 86400,
+            require_ap2_evidence: requireAp2,
             require_seller_quote: requireQuote,
           });
           upsertMission(created);
@@ -141,7 +145,7 @@ export const MissionFormPage: React.FC = () => {
           current_digest_hex: `fixture-digest-${Date.now()}`,
           approved: isEdit ? false : false,
           status: isEdit ? 'DRAFT' : 'DRAFT',
-          currency: 'INR',
+          currency,
           max_item_price_paise: parsedItem.paise,
           max_total_paise: parsedTotal.paise,
           spent_paise: existing?.spent_paise ?? 0,
@@ -160,7 +164,7 @@ export const MissionFormPage: React.FC = () => {
           valid_from: existing?.valid_from ?? now.toISOString(),
           expires_at: exp.toISOString(),
           permit_ttl_secs: 300,
-          require_ap2_evidence: true,
+          require_ap2_evidence: requireAp2,
           require_seller_quote: requireQuote,
           created_at: existing?.created_at ?? now.toISOString(),
           updated_at: now.toISOString(),
@@ -256,10 +260,27 @@ export const MissionFormPage: React.FC = () => {
             )}
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-space-4">
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-space-4">
+            <div className="flex flex-col gap-space-1">
+              <label htmlFor="mission-currency" className="font-label text-label-md text-on-surface">
+                Currency
+              </label>
+              <select
+                id="mission-currency"
+                value={currency}
+                disabled={isEdit}
+                onChange={(e) => setCurrency(e.target.value)}
+                className="w-full px-space-3 py-space-2 rounded border border-outline bg-surface-container font-mono text-mono-md text-on-surface focus:border-primary focus:ring-primary disabled:opacity-60"
+              >
+                <option value="INR">INR (₹)</option>
+                <option value="USD">USD ($)</option>
+                <option value="EUR">EUR (€)</option>
+              </select>
+            </div>
+
             <div className="flex flex-col gap-space-1">
               <label htmlFor="mission-max-total" className="font-label text-label-md text-on-surface">
-                Maximum spending amount (INR)
+                Maximum spending amount ({currency})
               </label>
               <input
                 id="mission-max-total"
@@ -273,7 +294,7 @@ export const MissionFormPage: React.FC = () => {
 
             <div className="flex flex-col gap-space-1">
               <label htmlFor="mission-max-item" className="font-label text-label-md text-on-surface">
-                Maximum single-item price (INR)
+                Maximum single-item price ({currency})
               </label>
               <input
                 id="mission-max-item"
@@ -363,6 +384,17 @@ export const MissionFormPage: React.FC = () => {
                 Require seller-signed quote matching checkout total
               </span>
             </label>
+            <label className="flex items-start gap-space-3 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={requireAp2}
+                onChange={(e) => setRequireAp2(e.target.checked)}
+                className="mt-1 rounded border-outline text-primary focus:ring-primary"
+              />
+              <span className="font-body text-body-sm text-on-surface">
+                Require Google AP2 signed order evidence
+              </span>
+            </label>
           </fieldset>
 
           <div className="flex flex-wrap items-center justify-end gap-space-3 pt-space-4 border-t border-outline-variant">
@@ -394,13 +426,13 @@ export const MissionFormPage: React.FC = () => {
             <div className="py-space-2.5 flex justify-between gap-space-4">
               <dt className="text-on-surface-variant">Maximum budget</dt>
               <dd className="font-mono text-on-surface tabular-nums">
-                {parsedTotal.ok ? `${formatPaiseINR(parsedTotal.paise)} (${parsedTotal.paise} paise)` : 'Invalid'}
+                {parsedTotal.ok ? `${formatMinorAmount(parsedTotal.paise, currency)} (${parsedTotal.paise} ${currency === 'INR' ? 'paise' : currency === 'USD' || currency === 'EUR' ? 'cents' : 'minor'})` : 'Invalid'}
               </dd>
             </div>
             <div className="py-space-2.5 flex justify-between gap-space-4">
               <dt className="text-on-surface-variant">Per-item limit</dt>
               <dd className="font-mono text-on-surface tabular-nums">
-                {parsedItem.ok ? formatPaiseINR(parsedItem.paise) : 'Invalid'}
+                {parsedItem.ok ? formatMinorAmount(parsedItem.paise, currency) : 'Invalid'}
               </dd>
             </div>
             <div className="py-space-2.5 flex justify-between gap-space-4">

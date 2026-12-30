@@ -910,7 +910,10 @@ impl AuthorizationEngine {
             0,
             "Mission status, window, version, agent binding, and currency satisfied.",
             "Mission validity check failed.",
-            vec![format!("mission_id:{}:v{}", mission.mission_id, mission.version)],
+            vec![format!(
+                "mission_id:{}:v{}",
+                mission.mission_id, mission.version
+            )],
         );
 
         // ── RULE 3: Breakdown Validation, Hidden Fees, and Price Drift ─────────
@@ -1138,12 +1141,15 @@ impl AuthorizationEngine {
             vec![format!("amount_minor:{final_payable}")],
         );
 
-        let merchant_snap_for_evidence = merchant_opt.as_ref().map(|m| AuthoritativeMerchantSnapshot {
-            merchant: m.clone(),
-            keys: Vec::new(),
-            previously_paid: self.merchant_history.has_previously_paid(&m.merchant_id),
-            status_active: true,
-        });
+        let merchant_snap_for_evidence =
+            merchant_opt
+                .as_ref()
+                .map(|m| AuthoritativeMerchantSnapshot {
+                    merchant: m.clone(),
+                    keys: Vec::new(),
+                    previously_paid: self.merchant_history.has_previously_paid(&m.merchant_id),
+                    status_active: true,
+                });
 
         // ── RULE 9: Fail-closed AP2 Cryptographic Verification ─────────────────
         let r9_block_start = state.block_reasons.len();
@@ -2046,71 +2052,70 @@ impl AuthorizationEngine {
             }
         };
 
-        let make_block =
-            |codes: Vec<ReasonCode>, ap2_ver: Option<bool>, mut t: RuleTrace| {
-                let resp = Self::build_response(
-                    req,
-                    Some(auth_agent_id.clone()),
-                    Decision::Block,
-                    codes.clone(),
-                    None,
-                    false,
-                    ap2_ver,
+        let make_block = |codes: Vec<ReasonCode>, ap2_ver: Option<bool>, mut t: RuleTrace| {
+            let resp = Self::build_response(
+                req,
+                Some(auth_agent_id.clone()),
+                Decision::Block,
+                codes.clone(),
+                None,
+                false,
+                ap2_ver,
+            );
+            if codes.contains(&ReasonCode::AgentAuthenticationFailed)
+                || codes.contains(&ReasonCode::AgentIdentitySpoofing)
+            {
+                t.record(
+                    RULE_1_AGENT_AUTHENTICATION,
+                    RuleEvalResult::Fail,
+                    RuleDecisionEffect::Block,
+                    codes,
+                    "Agent authentication or identity binding failed.",
+                    vec![format!("claimed_agent_id:{}", req.claimed_agent_id)],
                 );
-                if codes.contains(&ReasonCode::AgentAuthenticationFailed)
-                    || codes.contains(&ReasonCode::AgentIdentitySpoofing)
-                {
-                    t.record(
-                        RULE_1_AGENT_AUTHENTICATION,
-                        RuleEvalResult::Fail,
-                        RuleDecisionEffect::Block,
-                        codes,
-                        "Agent authentication or identity binding failed.",
-                        vec![format!("claimed_agent_id:{}", req.claimed_agent_id)],
-                    );
-                    t.mark_short_circuit(RULE_1_AGENT_AUTHENTICATION);
-                }
-                let snap = build_evidence_snapshot(EvidenceSnapshotInput {
-                    request: req,
-                    response: &resp,
-                    request_fingerprint_hex: &fingerprint,
-                    tx_quantity: 0,
-                    trusted_now,
-                    mission: input.mission.as_ref().map(|m| &m.mission),
-                    mission_digest_hex: input
-                        .mission
-                        .as_ref()
-                        .map(|m| m.canonical_digest_hex.as_str()),
-                    mission_approved: input.mission.as_ref().map(|m| m.approved),
-                    spent_paise: input.mission.as_ref().map_or(0, |m| m.spent_paise),
-                    held_paise: input.mission.as_ref().map_or(0, |m| m.held_paise),
-                    qty_bought: input.mission.as_ref().map_or(0, |m| m.qty_bought),
-                    qty_held: input.mission.as_ref().map_or(0, |m| m.qty_held),
-                    merchant: input.merchant.as_ref(),
-                    agent_ap2_public_jwk: input.agent_ap2_public_jwk.as_ref(),
-                    approval: input.approval.as_ref(),
-                    approval_consumed: false,
-                    ap2_response: None,
-                    ap2_verifier_unavailable: false,
-                    seller_quote_id: None,
-                    seller_quote_digest_hex: None,
-                    external_risk: input.external_risk.as_ref(),
-                    rule_trace: t,
-                });
-                AuthoritativeEvalOutput {
-                    response: resp,
-                    request_fingerprint_hex: fingerprint.clone(),
-                    tx_quantity: 0,
-                    ap2_closed_leaf_hash: None,
-                    seller_quote_id: None,
-                    seller_quote_digest_hex: None,
-                    approval_consumed: false,
-                    permit_canonical_digest_hex: None,
-                    permit_hmac_tag_hex: None,
-                    permit_signing_key_id: None,
-                    evidence_snapshot: Some(snap),
-                }
-            };
+                t.mark_short_circuit(RULE_1_AGENT_AUTHENTICATION);
+            }
+            let snap = build_evidence_snapshot(EvidenceSnapshotInput {
+                request: req,
+                response: &resp,
+                request_fingerprint_hex: &fingerprint,
+                tx_quantity: 0,
+                trusted_now,
+                mission: input.mission.as_ref().map(|m| &m.mission),
+                mission_digest_hex: input
+                    .mission
+                    .as_ref()
+                    .map(|m| m.canonical_digest_hex.as_str()),
+                mission_approved: input.mission.as_ref().map(|m| m.approved),
+                spent_paise: input.mission.as_ref().map_or(0, |m| m.spent_paise),
+                held_paise: input.mission.as_ref().map_or(0, |m| m.held_paise),
+                qty_bought: input.mission.as_ref().map_or(0, |m| m.qty_bought),
+                qty_held: input.mission.as_ref().map_or(0, |m| m.qty_held),
+                merchant: input.merchant.as_ref(),
+                agent_ap2_public_jwk: input.agent_ap2_public_jwk.as_ref(),
+                approval: input.approval.as_ref(),
+                approval_consumed: false,
+                ap2_response: None,
+                ap2_verifier_unavailable: false,
+                seller_quote_id: None,
+                seller_quote_digest_hex: None,
+                external_risk: input.external_risk.as_ref(),
+                rule_trace: t,
+            });
+            AuthoritativeEvalOutput {
+                response: resp,
+                request_fingerprint_hex: fingerprint.clone(),
+                tx_quantity: 0,
+                ap2_closed_leaf_hash: None,
+                seller_quote_id: None,
+                seller_quote_digest_hex: None,
+                approval_consumed: false,
+                permit_canonical_digest_hex: None,
+                permit_hmac_tag_hex: None,
+                permit_signing_key_id: None,
+                evidence_snapshot: Some(snap),
+            }
+        };
 
         if trusted_now < 0 {
             return make_block(vec![ReasonCode::InvalidTrustedClock], None, trace);

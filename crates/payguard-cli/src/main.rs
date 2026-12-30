@@ -435,7 +435,10 @@ fn main() -> ExitCode {
                 .unwrap_or(false);
             let trimmed = raw.trim();
             let non_empty_lines = trimmed.lines().filter(|l| !l.trim().is_empty()).count();
-            let is_ndjson = ext_is_ndjson || (non_empty_lines > 1 && !trimmed.starts_with("{\n") && !trimmed.starts_with("{\r\n"));
+            let is_ndjson = ext_is_ndjson
+                || (non_empty_lines > 1
+                    && !trimmed.starts_with("{\n")
+                    && !trimmed.starts_with("{\r\n"));
 
             let reports = if is_ndjson {
                 verify_vpeb_ndjson(&raw, public_key.as_deref())
@@ -462,7 +465,11 @@ fn main() -> ExitCode {
                     println!(
                         "VPEB VERIFICATION RECORD #{} — {}",
                         idx + 1,
-                        if r.valid { "INTEGRITY VALID" } else { "VERIFICATION FAILED" }
+                        if r.valid {
+                            "INTEGRITY VALID"
+                        } else {
+                            "VERIFICATION FAILED"
+                        }
                     );
                     println!("============================================================");
                     println!(
@@ -506,7 +513,10 @@ fn main() -> ExitCode {
                     }
                 }
                 let ok_count = reports.iter().filter(|r| r.valid).count();
-                println!("Summary: {ok_count}/{} record(s) passed integrity checks.", reports.len());
+                println!(
+                    "Summary: {ok_count}/{} record(s) passed integrity checks.",
+                    reports.len()
+                );
             }
 
             if all_valid {

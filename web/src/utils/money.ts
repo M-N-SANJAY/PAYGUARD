@@ -111,3 +111,68 @@ export function paiseToInputString(paise: number): string {
   if (rem === 0) return String(whole);
   return `${whole}.${String(rem).padStart(2, '0')}`;
 }
+
+function formatStandardGrouping(intStr: string): string {
+  return intStr.replace(/\B(?=(\d{3})+(?!\d))/g, ',');
+}
+
+/**
+ * Integer-exact minor-unit formatter supporting INR (paise), USD (cents), EUR (cents), and ISO codes.
+ * Zero floating-point arithmetic.
+ */
+export function formatMinorAmount(
+  minorUnits: number,
+  currency?: string,
+  options?: { showDecimals?: boolean; signed?: boolean },
+): string {
+  const code = (currency || 'INR').toUpperCase();
+  if (code === 'INR') {
+    return formatPaiseINR(minorUnits, options);
+  }
+  if (!Number.isFinite(minorUnits)) {
+    return code === 'USD' ? '$0.00' : code === 'EUR' ? '€0.00' : `${code} 0.00`;
+  }
+  const safe = Math.trunc(minorUnits);
+  const isNeg = safe < 0;
+  const abs = Math.abs(safe);
+  const whole = Math.floor(abs / 100);
+  const rem = abs % 100;
+  const sign = isNeg ? '-' : options?.signed && abs > 0 ? '+' : '';
+  const wholeFormatted = formatStandardGrouping(String(whole));
+  const shouldShowDecimals = options?.showDecimals ?? true;
+  const symbol = code === 'USD' ? '$' : code === 'EUR' ? '€' : `${code} `;
+  if (shouldShowDecimals) {
+    return `${sign}${symbol}${wholeFormatted}.${String(rem).padStart(2, '0')}`;
+  }
+  return `${sign}${symbol}${wholeFormatted}`;
+}
+
+/**
+ * Integer-exact parser for major-unit amounts (INR/USD/EUR) into integer minor units.
+ */
+export function parseMajorToMinor(raw: string, currency = 'INR'): ParseMoneyResult {
+  const code = currency.toUpperCase();
+  const cleaned = raw.trim().replace(/[₹$€]/g, '').replace(/,/g, '').replace(/\s+/g, '');
+  if (!cleaned) {
+    return { ok: false, error: `Enter an amount in ${code}.` };
+  }
+  if (cleaned.startsWith('-')) {
+    return { ok: false, error: 'Amount must be greater than zero.' };
+  }
+  if (!/^\d+(\.\d{1,2})?$/.test(cleaned)) {
+    return {
+      ok: false,
+      error: `Enter a valid ${code} amount with at most two decimal places.`,
+    };
+  }
+  const [wholeStr, fracStr = ''] = cleaned.split('.');
+  const fracPadded = (fracStr + '00').slice(0, 2);
+  const total = BigInt(wholeStr) * 100n + BigInt(fracPadded);
+  if (total <= 0n) {
+    return { ok: false, error: `Amount must be greater than ${code} 0.` };
+  }
+  if (total > BigInt(MAX_SAFE_PAISE)) {
+    return { ok: false, error: 'Amount exceeds the maximum supported limit.' };
+  }
+  return { ok: true, paise: Number(total) };
+}

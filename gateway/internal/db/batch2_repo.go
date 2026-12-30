@@ -859,7 +859,7 @@ func abortIssuedPermitsForMissionTx(ctx context.Context, tx pgx.Tx, missionID st
 	if err != nil {
 		return 0, 0, err
 	}
-		type aborted struct {
+	type aborted struct {
 		attemptID string
 		txID      string
 		permitID  string
@@ -1188,6 +1188,11 @@ func (r *PostgresRepository) CreateTxApprovalTx(ctx context.Context, p CreateApp
 
 // ── Atomic Authorization Transaction ────────────────────────────────────────────────────
 
+// AuthorizeOptions controls optional resumption behavior on paused ASK_USER attempts.
+type AuthorizeOptions struct {
+	ResumePending bool
+}
+
 type AuthorizeTxResult struct {
 	Output           *worker.AuthoritativeEvalOutput
 	AttemptID        string
@@ -1206,6 +1211,19 @@ func (r *PostgresRepository) AuthorizeWithRustTx(
 	ctx context.Context,
 	agentID string,
 	req worker.RustAuthorizationRequest,
+	now time.Time,
+	evalFn func(input worker.AuthoritativeEvalInput) (*worker.AuthoritativeEvalOutput, error),
+) (*AuthorizeTxResult, error) {
+	return r.AuthorizeWithRustOptionsTx(ctx, agentID, req, AuthorizeOptions{}, now, evalFn)
+}
+
+// AuthorizeWithRustOptionsTx executes atomic authorization with optional safe same-tx_id
+// resumption for paused ASK_USER attempts once an authenticated user approval exists.
+func (r *PostgresRepository) AuthorizeWithRustOptionsTx(
+	ctx context.Context,
+	agentID string,
+	req worker.RustAuthorizationRequest,
+	opts AuthorizeOptions,
 	now time.Time,
 	evalFn func(input worker.AuthoritativeEvalInput) (*worker.AuthoritativeEvalOutput, error),
 ) (*AuthorizeTxResult, error) {
@@ -1267,19 +1285,53 @@ func (r *PostgresRepository) AuthorizeWithRustTx(
 		existingFP        []byte
 		existingRespJSON  []byte
 		existingState     string
+		existingDecision  string
 	)
 	idemErr := tx.QueryRow(ctx, `
-		SELECT attempt_id::text, tx_id, request_fingerprint_sha256, COALESCE(response_json, '{}'::jsonb), state
+		SELECT attempt_id::text, tx_id, request_fingerprint_sha256, COALESCE(response_json, '{}'::jsonb), state, decision
 		FROM payment_attempts
 		WHERE agent_id = $1 AND idempotency_key = $2
-	`, agentID, req.IdempotencyKey).Scan(&existingAttemptID, &existingTxID, &existingFP, &existingRespJSON, &existingState)
+	`, agentID, req.IdempotencyKey).Scan(&existingAttemptID, &existingTxID, &existingFP, &existingRespJSON, &existingState, &existingDecision)
+	resumingSameIdem := false
 	if idemErr == nil {
+		// Allow safe resumption when the existing attempt is paused in ASK_USER and the caller
+		// is explicitly resuming or presenting a bound approval_token for the exact same tx_id.
+		if existingTxID == req.TxID && existingState == lifecycle.AttemptAskUser && existingDecision == "ASK_USER" &&
+			(opts.ResumePending || (req.ApprovalToken != nil && *req.ApprovalToken != "")) {
+			resumingSameIdem = true
+		} else if existingTxID == req.TxID && existingState == lifecycle.AttemptAborted && opts.ResumePending {
+			reasons := []string{"PAYMENT_CANCELLED_BY_USER"}
+			seq, err := appendChainedAuditEventTx(ctx, tx, AuditEventInput{
+				EventType:   "AUTHORIZE_RESUME_CANCELLED",
+				ActorType:   "AGENT",
+				ActorID:     &agentID,
+				MissionID:   &req.MissionID,
+				AttemptID:   &existingAttemptID,
+				ReasonCodes: reasons,
+				Payload:     map[string]any{"tx_id": req.TxID, "state": existingState},
+				Now:         ts,
+			})
+			if err != nil {
+				return nil, err
+			}
+			if err := tx.Commit(ctx); err != nil {
+				return nil, err
+			}
+			return &AuthorizeTxResult{
+				AttemptID:        existingAttemptID,
+				DecisionOverride: "BLOCK",
+				ReasonOverride:   reasons,
+				AuditSeqNo:       seq,
+			}, nil
+		}
+	}
+	if idemErr == nil && !resumingSameIdem {
 		// Compute canonical fingerprint matching Rust's envelope for exact comparison.
 		fpBytes, fpErr := computeRequestEnvelopeFP(agentID, req)
 		if fpErr == nil && len(existingFP) == 32 && hex.EncodeToString(existingFP) == hex.EncodeToString(fpBytes[:]) {
 			var retryProhibited bool
 			_ = tx.QueryRow(ctx, "SELECT retry_prohibited FROM permits WHERE attempt_id = $1", existingAttemptID).Scan(&retryProhibited)
-			if retryProhibited || existingState == lifecycle.AttemptUnknown || existingState == lifecycle.AttemptSent || existingState == lifecycle.AttemptCaptureSent {
+			if existingState == lifecycle.AttemptUnknown || existingState == lifecycle.AttemptSent || existingState == lifecycle.AttemptCaptureSent || (retryProhibited && existingState != lifecycle.AttemptSucceeded) {
 				reasons := []string{"BLIND_RETRY_PROHIBITED_ON_UNKNOWN_STATE"}
 				seq, err := appendChainedAuditEventTx(ctx, tx, AuditEventInput{
 					EventType:   "AUTHORIZE_RETRY_PROHIBITED",
@@ -1338,40 +1390,84 @@ func (r *PostgresRepository) AuthorizeWithRustTx(
 			AuditSeqNo:       seq,
 		}, nil
 	}
-	if !errors.Is(idemErr, pgx.ErrNoRows) {
+	if !resumingSameIdem && !errors.Is(idemErr, pgx.ErrNoRows) {
 		return nil, idemErr
 	}
 
-	// 3. Reject duplicate tx_id presented with a brand-new idempotency key.
-	var dupAttemptID string
-	dupErr := tx.QueryRow(ctx, "SELECT attempt_id::text FROM payment_attempts WHERE tx_id = $1", req.TxID).Scan(&dupAttemptID)
+	// 3. Reject duplicate tx_id presented with a brand-new idempotency key,
+	//    UNLESS it is a legitimate resumption of the same agent's paused ASK_USER attempt.
+	var (
+		dupAttemptID string
+		dupAgentID   string
+		dupMissionID string
+		dupState     string
+		dupDecision  string
+	)
+	resumingAttemptID := ""
+	dupErr := tx.QueryRow(ctx, `
+		SELECT attempt_id::text, agent_id, mission_id, state, decision
+		FROM payment_attempts WHERE tx_id = $1 FOR UPDATE
+	`, req.TxID).Scan(&dupAttemptID, &dupAgentID, &dupMissionID, &dupState, &dupDecision)
 	if dupErr == nil {
-		reasons := []string{"DUPLICATE_TX_ID"}
-		seq, err := appendChainedAuditEventTx(ctx, tx, AuditEventInput{
-			EventType:   "AUTHORIZE_DUPLICATE_TX_ID_BLOCKED",
-			ActorType:   "AGENT",
-			ActorID:     &agentID,
-			MissionID:   &req.MissionID,
-			AttemptID:   &dupAttemptID,
-			ReasonCodes: reasons,
-			Payload:     map[string]any{"tx_id": req.TxID, "idempotency_key": req.IdempotencyKey},
-			Now:         ts,
-		})
-		if err != nil {
-			return nil, err
+		if dupAgentID == agentID && dupMissionID == req.MissionID &&
+			dupState == lifecycle.AttemptAskUser && dupDecision == "ASK_USER" &&
+			(opts.ResumePending || (req.ApprovalToken != nil && *req.ApprovalToken != "")) {
+			resumingAttemptID = dupAttemptID
+		} else if dupAgentID == agentID && dupState == lifecycle.AttemptAborted && opts.ResumePending {
+			reasons := []string{"PAYMENT_CANCELLED_BY_USER"}
+			seq, err := appendChainedAuditEventTx(ctx, tx, AuditEventInput{
+				EventType:   "AUTHORIZE_RESUME_CANCELLED",
+				ActorType:   "AGENT",
+				ActorID:     &agentID,
+				MissionID:   &req.MissionID,
+				AttemptID:   &dupAttemptID,
+				ReasonCodes: reasons,
+				Payload:     map[string]any{"tx_id": req.TxID, "state": dupState},
+				Now:         ts,
+			})
+			if err != nil {
+				return nil, err
+			}
+			if err := tx.Commit(ctx); err != nil {
+				return nil, err
+			}
+			return &AuthorizeTxResult{
+				AttemptID:        dupAttemptID,
+				DecisionOverride: "BLOCK",
+				ReasonOverride:   reasons,
+				AuditSeqNo:       seq,
+			}, nil
+		} else {
+			reasons := []string{"DUPLICATE_TX_ID"}
+			seq, err := appendChainedAuditEventTx(ctx, tx, AuditEventInput{
+				EventType:   "AUTHORIZE_DUPLICATE_TX_ID_BLOCKED",
+				ActorType:   "AGENT",
+				ActorID:     &agentID,
+				MissionID:   &req.MissionID,
+				AttemptID:   &dupAttemptID,
+				ReasonCodes: reasons,
+				Payload:     map[string]any{"tx_id": req.TxID, "idempotency_key": req.IdempotencyKey},
+				Now:         ts,
+			})
+			if err != nil {
+				return nil, err
+			}
+			if err := tx.Commit(ctx); err != nil {
+				return nil, err
+			}
+			return &AuthorizeTxResult{
+				AttemptID:        dupAttemptID,
+				DecisionOverride: "BLOCK",
+				ReasonOverride:   reasons,
+				AuditSeqNo:       seq,
+			}, nil
 		}
-		if err := tx.Commit(ctx); err != nil {
-			return nil, err
-		}
-		return &AuthorizeTxResult{
-			AttemptID:        dupAttemptID,
-			DecisionOverride: "BLOCK",
-			ReasonOverride:   reasons,
-			AuditSeqNo:       seq,
-		}, nil
-	}
-	if !errors.Is(dupErr, pgx.ErrNoRows) {
+	} else if !errors.Is(dupErr, pgx.ErrNoRows) {
 		return nil, dupErr
+	}
+
+	if resumingAttemptID != "" {
+		return resumeAskUserAttemptTx(ctx, tx, resumingAttemptID, agentID, req, mView, missionSnap, nil, false, ts, evalFn)
 	}
 
 	// 4. Re-check agent active status and capability grant inside the transaction.
@@ -2567,11 +2663,11 @@ func (r *PostgresRepository) CancelAskUserAttemptTx(ctx context.Context, txID, o
 	defer tx.Rollback(ctx)
 
 	var (
-		attemptID   string
-		missionID   string
-		ownerID     string
-		decision    string
-		state       string
+		attemptID string
+		missionID string
+		ownerID   string
+		decision  string
+		state     string
 	)
 	err = tx.QueryRow(ctx, `
 		SELECT a.attempt_id::text, a.mission_id, m.owner_user_id::text, a.decision, a.state
@@ -3437,4 +3533,418 @@ func versionPtr(m *MissionView) *uint64 {
 	}
 	v := m.CurrentVersion
 	return &v
+}
+
+// resumeAskUserAttemptTx safely re-evaluates and (if approved and valid) transitions an existing
+// paused ASK_USER payment_attempts row to HELD with an issued permit inside the caller's locked tx.
+// The original immutable payment_evidence_snapshots row is NEVER modified; new lifecycle events
+// are appended to payment_evidence_events.
+func resumeAskUserAttemptTx(
+	ctx context.Context,
+	tx pgx.Tx,
+	attemptID string,
+	agentID string,
+	req worker.RustAuthorizationRequest,
+	mView *MissionView,
+	missionSnap *worker.AuthoritativeMissionPayload,
+	riskCtx *AuthorizeRiskContext,
+	replayedTazama bool,
+	ts time.Time,
+	evalFn func(input worker.AuthoritativeEvalInput) (*worker.AuthoritativeEvalOutput, error),
+) (*AuthorizeTxResult, error) {
+	// Re-check agent status & capability grant inside the locked transaction.
+	var agentJWK []byte
+	var agentStatus string
+	if err := tx.QueryRow(ctx, "SELECT status, ap2_public_jwk FROM agents WHERE agent_id = $1", agentID).Scan(&agentStatus, &agentJWK); err != nil || agentStatus != "ACTIVE" {
+		return nil, errors.New("agent inactive or not found")
+	}
+	if capErr := checkCapabilityTx(ctx, tx, agentID, req.MissionID, auth.CapabilityPaymentsCreate, ts); capErr != nil {
+		reasons := []string{capErr.Code}
+		if err := appendEvidenceEventTx(ctx, tx, attemptID, req.TxID, nil,
+			"resume_cap_denied:"+attemptID+":"+ts.Format(time.RFC3339Nano), "RESUME_BLOCKED", "GO_GATEWAY",
+			ts, ts, map[string]any{"reason_codes": reasons, "tx_id": req.TxID}); err != nil {
+			return nil, err
+		}
+		seq, err := appendChainedAuditEventTx(ctx, tx, AuditEventInput{
+			EventType:   "PAYMENT_RESUME_BLOCKED",
+			ActorType:   "AGENT",
+			ActorID:     &agentID,
+			MissionID:   &req.MissionID,
+			AttemptID:   &attemptID,
+			ReasonCodes: reasons,
+			Payload:     map[string]any{"tx_id": req.TxID},
+			Now:         ts,
+		})
+		if err != nil {
+			return nil, err
+		}
+		if err := tx.Commit(ctx); err != nil {
+			return nil, err
+		}
+		return &AuthorizeTxResult{
+			AttemptID:        attemptID,
+			DecisionOverride: "BLOCK",
+			ReasonOverride:   reasons,
+			AuditSeqNo:       seq,
+		}, nil
+	}
+
+	// If caller did not pass approval_token explicitly, look up the latest active user approval
+	// bound strictly to this (mission_id, tx_id, mission_version).
+	if (req.ApprovalToken == nil || strings.TrimSpace(*req.ApprovalToken) == "") && mView != nil {
+		var latestApprID string
+		qErr := tx.QueryRow(ctx, `
+			SELECT approval_id FROM approvals
+			WHERE mission_id = $1 AND tx_id = $2 AND mission_version = $3
+			  AND consumed_at IS NULL AND voided_at IS NULL AND expires_at > $4
+			ORDER BY issued_at DESC LIMIT 1 FOR UPDATE
+		`, req.MissionID, req.TxID, mView.CurrentVersion, ts).Scan(&latestApprID)
+		if qErr == nil && latestApprID != "" {
+			req.ApprovalToken = &latestApprID
+		} else if !errors.Is(qErr, pgx.ErrNoRows) {
+			return nil, qErr
+		} else {
+			// Still awaiting authenticated consumer approval — leave row in ASK_USER.
+			var existingResp []byte
+			_ = tx.QueryRow(ctx, "SELECT COALESCE(response_json, '{}'::jsonb) FROM payment_attempts WHERE attempt_id = $1", attemptID).Scan(&existingResp)
+			if err := tx.Commit(ctx); err != nil {
+				return nil, err
+			}
+			return &AuthorizeTxResult{
+				AttemptID:        attemptID,
+				DecisionOverride: "ASK_USER",
+				ReasonOverride:   []string{"AWAITING_USER_APPROVAL"},
+				ReplayResponse:   json.RawMessage(existingResp),
+			}, nil
+		}
+	}
+
+	merchantSnap, err := loadMerchantSnapshotTx(ctx, tx, req.MerchantID)
+	if err != nil {
+		return nil, err
+	}
+	var apprSnap *worker.AuthoritativeApprovalPayload
+	if req.ApprovalToken != nil && *req.ApprovalToken != "" {
+		apprSnap, err = loadApprovalSnapshotForUpdateTx(ctx, tx, *req.ApprovalToken)
+		if err != nil {
+			return nil, err
+		}
+	}
+	var recentTS []int64
+	if mView != nil {
+		windowStart := ts.Add(-time.Duration(mView.VelocityWindowSecs) * time.Second)
+		vRows, err := tx.Query(ctx, `
+			SELECT EXTRACT(EPOCH FROM created_at)::bigint
+			FROM payment_attempts
+			WHERE agent_id = $1 AND mission_id = $2 AND created_at >= $3 AND attempt_id <> $4
+		`, agentID, req.MissionID, windowStart, attemptID)
+		if err != nil {
+			return nil, err
+		}
+		for vRows.Next() {
+			var tsec int64
+			if err := vRows.Scan(&tsec); err == nil {
+				recentTS = append(recentTS, tsec)
+			}
+		}
+		vRows.Close()
+	}
+
+	var effEvidence *worker.ExternalRiskEvidence
+	var requireExt bool
+	if riskCtx != nil {
+		requireExt = riskCtx.RequireExternalRisk
+		if riskCtx.Evidence != nil {
+			evCopy := *riskCtx.Evidence
+			if replayedTazama {
+				evCopy.Verdict = "REPLAYED"
+				detail := "Tazama evaluationID already persisted in durable risk_evaluations"
+				evCopy.Detail = &detail
+			}
+			effEvidence = &evCopy
+		}
+	}
+
+	evalInput := worker.AuthoritativeEvalInput{
+		AuthenticatedAgentID:    agentID,
+		Mission:                 missionSnap,
+		Merchant:                merchantSnap,
+		Approval:                apprSnap,
+		RecentAttemptTimestamps: recentTS,
+		AP2LeafAlreadyConsumed:  false,
+		ExternalRisk:            effEvidence,
+		RequireExternalRisk:     requireExt,
+		Request:                 req,
+	}
+	if len(agentJWK) > 0 {
+		evalInput.AgentAP2PublicJWK = json.RawMessage(agentJWK)
+	}
+	out, err := evalFn(evalInput)
+	if err != nil {
+		return nil, err
+	}
+
+	// Single-use AP2 leaf check.
+	if out.AP2ClosedLeafHash != nil && *out.AP2ClosedLeafHash != "" && out.Response.Decision == "ALLOW" {
+		var exists int
+		if qErr := tx.QueryRow(ctx, "SELECT 1 FROM consumed_ap2_mandates WHERE closed_payment_leaf_hash = $1", *out.AP2ClosedLeafHash).Scan(&exists); qErr == nil {
+			out.Response.Decision = "BLOCK"
+			out.Response.Permit = nil
+			out.Response.ReasonCodes = []string{"AP2_MANDATE_ALREADY_CONSUMED"}
+			out.ApprovalConsumed = false
+		}
+	}
+
+	if out.Response.Decision == "ASK_USER" {
+		if err := appendEvidenceEventTx(ctx, tx, attemptID, req.TxID, nil,
+			"resume_still_ask:"+attemptID+":"+ts.Format(time.RFC3339Nano), "RESUME_STILL_AWAITING_APPROVAL", "RUST_CORE",
+			ts, ts, map[string]any{"reason_codes": out.Response.ReasonCodes}); err != nil {
+			return nil, err
+		}
+		if err := tx.Commit(ctx); err != nil {
+			return nil, err
+		}
+		return &AuthorizeTxResult{Output: out, AttemptID: attemptID}, nil
+	}
+
+	if out.Response.Decision != "ALLOW" || out.Response.Permit == nil {
+		// Record resume block on the existing attempt without issuing a permit or touching the provider.
+		if err := appendEvidenceEventTx(ctx, tx, attemptID, req.TxID, nil,
+			"resume_blocked:"+attemptID+":"+ts.Format(time.RFC3339Nano), "RESUME_BLOCKED", "RUST_CORE",
+			ts, ts, map[string]any{"reason_codes": out.Response.ReasonCodes, "decision": out.Response.Decision}); err != nil {
+			return nil, err
+		}
+		seq, err := appendChainedAuditEventTx(ctx, tx, AuditEventInput{
+			EventType:   "PAYMENT_RESUME_BLOCKED",
+			ActorType:   "AGENT",
+			ActorID:     &agentID,
+			MissionID:   &req.MissionID,
+			AttemptID:   &attemptID,
+			ReasonCodes: out.Response.ReasonCodes,
+			Payload:     map[string]any{"tx_id": req.TxID, "decision": out.Response.Decision},
+			Now:         ts,
+		})
+		if err != nil {
+			return nil, err
+		}
+		if err := tx.Commit(ctx); err != nil {
+			return nil, err
+		}
+		return &AuthorizeTxResult{Output: out, AttemptID: attemptID, AuditSeqNo: seq}, nil
+	}
+
+	// ALLOW path: atomically reserve budget, consume AP2 leaf + approval, transition ASK_USER -> HELD, insert permit.
+	p := out.Response.Permit
+	tag, err := tx.Exec(ctx, `
+		UPDATE missions
+		SET held_paise = held_paise + $1,
+		    qty_held = qty_held + $2,
+		    updated_at = $3
+		WHERE mission_id = $4
+		  AND agent_id = $5
+		  AND status = 'ACTIVE'
+		  AND current_version = $6
+		  AND $3 BETWEEN valid_from AND expires_at
+		  AND spent_paise + held_paise + $1 <= max_total_paise
+		  AND qty_bought + qty_held + $2 <= max_total_qty
+	`, int64(p.AuthorizedAmountPaise), int32(out.TxQuantity), ts, p.MissionID, agentID, p.MissionVersion)
+	if err != nil {
+		return nil, err
+	}
+	if tag.RowsAffected() == 0 {
+		return nil, auth.ErrMissionHoldRejected
+	}
+
+	if out.AP2ClosedLeafHash != nil && *out.AP2ClosedLeafHash != "" {
+		cTag, err := tx.Exec(ctx, `
+			INSERT INTO consumed_ap2_mandates (closed_payment_leaf_hash, attempt_id, agent_id, consumed_at)
+			VALUES ($1,$2,$3,$4)
+			ON CONFLICT (closed_payment_leaf_hash) DO NOTHING
+		`, *out.AP2ClosedLeafHash, attemptID, agentID, ts)
+		if err != nil {
+			return nil, err
+		}
+		if cTag.RowsAffected() == 0 {
+			_ = tx.Rollback(ctx)
+			out.Response.Decision = "BLOCK"
+			out.Response.Permit = nil
+			out.Response.ReasonCodes = []string{"AP2_MANDATE_ALREADY_CONSUMED"}
+			return &AuthorizeTxResult{Output: out, AttemptID: attemptID}, nil
+		}
+	}
+
+	if out.ApprovalConsumed && req.ApprovalToken != nil && *req.ApprovalToken != "" {
+		aTag, err := tx.Exec(ctx, `
+			UPDATE approvals SET consumed_at = $2
+			WHERE approval_id = $1 AND mission_version = $3 AND consumed_at IS NULL AND voided_at IS NULL
+		`, *req.ApprovalToken, ts, p.MissionVersion)
+		if err != nil {
+			return nil, err
+		}
+		if aTag.RowsAffected() == 0 {
+			_ = tx.Rollback(ctx)
+			out.Response.Decision = "BLOCK"
+			out.Response.Permit = nil
+			out.Response.ReasonCodes = []string{"APPROVAL_REPLAY_DETECTED"}
+			return &AuthorizeTxResult{Output: out, AttemptID: attemptID}, nil
+		}
+	}
+
+	fpBytes, fpErr := hex.DecodeString(out.RequestFingerprintHex)
+	if fpErr != nil || len(fpBytes) != 32 {
+		sum, _ := computeRequestEnvelopeFP(agentID, req)
+		fpBytes = sum[:]
+	}
+	respJSON, _ := json.Marshal(redactPermitHMACInResponse(out.Response))
+	uTag, err := tx.Exec(ctx, `
+		UPDATE payment_attempts
+		SET decision = 'ALLOW',
+		    state = 'HELD',
+		    reason_codes = $2,
+		    ap2_closed_leaf_hash = COALESCE($3, ap2_closed_leaf_hash),
+		    response_json = $4,
+		    idempotency_key = $5,
+		    request_fingerprint_sha256 = $6,
+		    updated_at = $7
+		WHERE attempt_id = $1 AND state = 'ASK_USER'
+	`, attemptID, out.Response.ReasonCodes, out.AP2ClosedLeafHash, respJSON, req.IdempotencyKey, fpBytes, ts)
+	if err != nil {
+		return nil, err
+	}
+	if uTag.RowsAffected() == 0 {
+		return nil, ErrInvalidTransition
+	}
+
+	var quoteDigestBytes []byte
+	if out.SellerQuoteDigestHex != nil && *out.SellerQuoteDigestHex != "" {
+		if b, dErr := hex.DecodeString(*out.SellerQuoteDigestHex); dErr == nil && len(b) == 32 {
+			quoteDigestBytes = b
+		}
+	}
+	mDigestBytes, _ := hex.DecodeString(p.MissionDigestHex)
+	pDigestBytes, _ := hex.DecodeString(ptrStr(out.PermitCanonicalDigestHex))
+	pTagBytes, _ := hex.DecodeString(p.HMACTagHex)
+	_, err = tx.Exec(ctx, `
+		INSERT INTO permits (
+			permit_id, attempt_id, tx_id, mission_id, mission_version, mission_digest_sha256,
+			agent_id, merchant_id, payee_id, authorized_amount_paise, authorized_quantity,
+			currency, checkout_hash, seller_quote_digest_sha256, canonical_digest_sha256,
+			hmac_tag, signing_key_id, state, retry_prohibited, issued_at, expires_at, updated_at
+		) VALUES (
+			$1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,'ISSUED',FALSE,$18,$19,$20
+		)
+	`,
+		p.PermitID, attemptID, p.TxID, p.MissionID, p.MissionVersion, mDigestBytes,
+		agentID, p.MerchantID, p.PayeeID, int64(p.AuthorizedAmountPaise), int32(out.TxQuantity),
+		p.Currency, p.CheckoutHash, quoteDigestBytes, pDigestBytes,
+		pTagBytes, p.SigningKeyID, time.Unix(p.IssuedAtUnixTS, 0).UTC(), time.Unix(p.ExpiresAtUnixTS, 0).UTC(), ts,
+	)
+	if err != nil {
+		return nil, err
+	}
+
+	pID := permitIDPtr(out.Response.Permit)
+	if out.ApprovalConsumed && req.ApprovalToken != nil && *req.ApprovalToken != "" {
+		if err := appendEvidenceEventTx(ctx, tx, attemptID, req.TxID, pID,
+			"approval_consumed:"+*req.ApprovalToken, "USER_APPROVAL_CONSUMED", "GO_GATEWAY",
+			ts, ts, map[string]any{"approval_id": *req.ApprovalToken}); err != nil {
+			return nil, err
+		}
+	}
+	if err := appendEvidenceEventTx(ctx, tx, attemptID, req.TxID, pID,
+		"resumed_allow:"+p.PermitID, "AUTHORIZATION_RESUMED_ALLOW", "RUST_CORE",
+		ts, ts, map[string]any{
+			"decision":      "ALLOW",
+			"reason_codes":  out.Response.ReasonCodes,
+			"attempt_state": lifecycle.AttemptHeld,
+			"permit_id":     p.PermitID,
+			"ap2_verified":  out.Response.AP2Verified,
+		}); err != nil {
+		return nil, err
+	}
+	if err := appendEvidenceEventTx(ctx, tx, attemptID, req.TxID, pID,
+		"permit_issued:"+p.PermitID, "PERMIT_ISSUED", "RUST_CORE",
+		time.Unix(p.IssuedAtUnixTS, 0).UTC(), ts, map[string]any{
+			"permit_id":     p.PermitID,
+			"permit_state":  lifecycle.PermitIssued,
+			"attempt_state": lifecycle.AttemptHeld,
+			"expires_at":    time.Unix(p.ExpiresAtUnixTS, 0).UTC().Format(time.RFC3339),
+		}); err != nil {
+		return nil, err
+	}
+	seq, err := appendChainedAuditEventTx(ctx, tx, AuditEventInput{
+		EventType:   "PAYMENT_AUTHORIZE_ALLOW",
+		ActorType:   "AGENT",
+		ActorID:     &agentID,
+		MissionID:   &p.MissionID,
+		AttemptID:   &attemptID,
+		ReasonCodes: out.Response.ReasonCodes,
+		Payload: map[string]any{
+			"tx_id":         req.TxID,
+			"resumed":       true,
+			"permit_id":     p.PermitID,
+			"amount_paise":  p.AuthorizedAmountPaise,
+			"ap2_verified":  out.Response.AP2Verified,
+			"approval_used": req.ApprovalToken,
+		},
+		Now: ts,
+	})
+	if err != nil {
+		return nil, err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return nil, err
+	}
+	return &AuthorizeTxResult{Output: out, AttemptID: attemptID, AuditSeqNo: seq}, nil
+}
+
+// RecordAP2EvidenceEventTx appends a non-secret AP2 correlation or receipt event and audit record
+// to an existing payment_attempts row atomically.
+func (r *PostgresRepository) RecordAP2EvidenceEventTx(
+	ctx context.Context,
+	attemptID, txID string,
+	permitID *string,
+	missionID string,
+	agentID string,
+	dedupKey string,
+	eventType string,
+	auditEventType string,
+	payload map[string]any,
+	now time.Time,
+) error {
+	tx, err := r.pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx)
+	ts := now.UTC()
+	if _, err := tx.Exec(ctx, "SELECT 1 FROM payment_attempts WHERE attempt_id = $1 FOR UPDATE", attemptID); err != nil {
+		return err
+	}
+	if err := appendEvidenceEventTx(ctx, tx, attemptID, txID, permitID, dedupKey, eventType, "GO_GATEWAY", ts, ts, payload); err != nil {
+		return err
+	}
+	if auditEventType != "" {
+		var mPtr, aPtr *string
+		if missionID != "" {
+			m := missionID
+			mPtr = &m
+		}
+		if attemptID != "" {
+			a := attemptID
+			aPtr = &a
+		}
+		if _, err := appendChainedAuditEventTx(ctx, tx, AuditEventInput{
+			EventType: auditEventType,
+			ActorType: "AGENT",
+			ActorID:   &agentID,
+			MissionID: mPtr,
+			AttemptID: aPtr,
+			Payload:   payload,
+			Now:       ts,
+		}); err != nil {
+			return err
+		}
+	}
+	return tx.Commit(ctx)
 }

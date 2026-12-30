@@ -242,6 +242,8 @@ func (s *Server) registerRoutes() {
 	// Payment authorization, dispatch, capture, listing, cancellation, inspection, and reconciliation.
 	s.mux.HandleFunc("GET /v1/payments", s.handleListPayments)
 	s.mux.HandleFunc("POST /v1/payments/authorize", s.handleAuthorizePayment)
+	s.mux.HandleFunc("POST /v1/payments/ap2/execute", s.handleExecuteAP2Payment)
+	s.mux.HandleFunc("POST /v1/payments/{tx_id}/ap2/receipt", s.handleRecordAP2Receipt)
 	s.mux.HandleFunc("POST /v1/payments/{tx_id}/dispatch", s.handleDispatchPayment)
 	s.mux.HandleFunc("POST /v1/payments/{tx_id}/capture", s.handleCapturePayment)
 	s.mux.HandleFunc("POST /v1/payments/{tx_id}/cancel", s.handleCancelPayment)

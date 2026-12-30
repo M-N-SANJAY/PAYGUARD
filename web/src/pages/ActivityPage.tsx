@@ -8,7 +8,7 @@ import { Button } from '../components/ui/Button';
 import { StatusBadge } from '../components/ui/StatusBadge';
 import { EmptyState, ErrorBanner } from '../components/ui/Feedback';
 import { ExportEvidenceModal } from '../components/activity/ExportEvidenceModal';
-import { formatPaiseINR } from '../utils/money';
+import { formatMinorAmount } from '../utils/money';
 import { formatShortTimeIST, mapPaymentAttemptToActivity } from '../utils/format';
 import { cn } from '../utils/cn';
 
@@ -229,18 +229,26 @@ export const ActivityPage: React.FC = () => {
                   <div className="grid grid-cols-1 lg:grid-cols-[2fr_1.2fr_1.1fr_0.9fr_1.1fr_1.25fr_24px] gap-space-2 lg:gap-space-4 lg:items-center">
                     <div className="flex items-center justify-between lg:justify-start gap-space-3">
                       <div className="min-w-0">
-                        <p className="font-title text-title-md text-on-surface">{r.merchant_name}</p>
+                        <div className="flex items-center gap-space-2 flex-wrap">
+                          <p className="font-title text-title-md text-on-surface">{r.merchant_name}</p>
+                          {r.ap2_status === 'VERIFIED' && (
+                            <StatusBadge tone="teal">AP2 Verified</StatusBadge>
+                          )}
+                          {r.ap2_status === 'FAILED' && (
+                            <StatusBadge tone="critical">AP2 Failed</StatusBadge>
+                          )}
+                        </div>
                         <p className="font-mono text-mono-sm text-on-surface-variant tabular-nums">{r.reference}</p>
                       </div>
                       <span className="lg:hidden font-mono text-mono-md text-on-surface tabular-nums">
-                        {formatPaiseINR(r.requested_amount_paise)}
+                        {formatMinorAmount(r.requested_amount_paise, r.currency)}
                       </span>
                     </div>
 
                     <span className="font-body text-body-sm text-on-surface">{r.agent_name}</span>
                     <span className="font-body text-body-sm text-on-surface-variant">{r.mission_name}</span>
                     <span className="hidden lg:block font-mono text-mono-md text-on-surface tabular-nums">
-                      {formatPaiseINR(r.requested_amount_paise)}
+                      {formatMinorAmount(r.requested_amount_paise, r.currency)}
                     </span>
                     <span className="font-mono text-mono-sm text-on-surface-variant tabular-nums">
                       {formatShortTimeIST(r.timestamp_iso)}

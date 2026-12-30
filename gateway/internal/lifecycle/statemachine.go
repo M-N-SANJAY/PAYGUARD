@@ -46,6 +46,7 @@ var legalAttemptTransitions = map[string]map[string]bool{
 		AttemptHeld:    true,
 	},
 	AttemptAskUser: {
+		AttemptHeld:    true, // single-use authenticated user approval resumption only
 		AttemptAborted: true, // explicit user cancellation during step-up review
 	},
 	AttemptHeld: {

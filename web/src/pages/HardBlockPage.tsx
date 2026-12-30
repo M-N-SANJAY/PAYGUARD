@@ -7,7 +7,7 @@ import { FocusedShell } from '../components/layout/FocusedShell';
 import { Button } from '../components/ui/Button';
 import { StatusBadge } from '../components/ui/StatusBadge';
 import { EmptyState, ErrorBanner, LoadingState } from '../components/ui/Feedback';
-import { formatPaiseINR } from '../utils/money';
+import { formatMinorAmount } from '../utils/money';
 import { formatTimestampIST, mapPaymentAttemptToActivity, reasonCodeToPlainLanguage } from '../utils/format';
 import type { ActivityRecord } from '../types/domain';
 
@@ -123,7 +123,7 @@ export const HardBlockPage: React.FC = () => {
             <div>
               <span className="font-label text-label-md text-on-surface-variant block">Requested amount</span>
               <span className="font-mono text-mono-md text-on-surface tabular-nums">
-                {formatPaiseINR(record.requested_amount_paise)}
+                {formatMinorAmount(record.requested_amount_paise, record.currency)}
               </span>
             </div>
             <div>
@@ -161,7 +161,7 @@ export const HardBlockPage: React.FC = () => {
             </div>
             <p className="font-body text-body-md text-on-surface-variant">
               {record.mismatch_ai_summary ??
-                `${record.agent_name} initiated a request for ${formatPaiseINR(record.quoted_amount_paise ?? record.requested_amount_paise)} at ${record.merchant_name}.`}
+                `${record.agent_name} initiated a request for ${formatMinorAmount(record.quoted_amount_paise ?? record.requested_amount_paise, record.currency)} at ${record.merchant_name}.`}
             </p>
           </div>
 
@@ -172,7 +172,7 @@ export const HardBlockPage: React.FC = () => {
             </div>
             <p className="font-body text-body-md text-on-surface-variant">
               {record.mismatch_checkout_summary ??
-                `Checkout requested ${formatPaiseINR(record.requested_amount_paise)} from domain ${record.merchant_domain}.`}
+                `Checkout requested ${formatMinorAmount(record.requested_amount_paise, record.currency)} from domain ${record.merchant_domain}.`}
             </p>
           </div>
 
