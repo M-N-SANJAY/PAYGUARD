@@ -44,7 +44,7 @@ type RecordedMessage struct {
 
 // LocalV4Harness runs a real embedded NATS 2.x broker and a strict Tazama v4.0.0 TMS HTTP server
 // that validates outbound requests against the exact pacs.008.json & pacs.002.json schemas and
-// publishes real CMSRequest JSON envelopes onto payguard.tazama.adjudication.
+// publishes real CMSRequest JSON envelopes onto kynex.tazama.adjudication.
 type LocalV4Harness struct {
 	natsSrv *natsserver.Server
 	pubConn *nats.Conn

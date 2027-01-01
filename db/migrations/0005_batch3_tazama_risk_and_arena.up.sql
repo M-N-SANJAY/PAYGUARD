@@ -76,7 +76,7 @@ CREATE INDEX attack_arena_runs_started_idx ON attack_arena_runs(started_at DESC)
 
 -- Strict least-privilege grants
 REVOKE ALL ON TABLE risk_evaluations, risk_feedback_events, attack_arena_runs
-    FROM PUBLIC, payguard_app, payguard_audit_writer, payguard_audit_verifier;
+    FROM PUBLIC, kynex_app, kynex_audit_writer, kynex_audit_verifier;
 
-GRANT SELECT, INSERT, UPDATE ON risk_evaluations, risk_feedback_events, attack_arena_runs TO payguard_app;
-GRANT SELECT ON risk_evaluations, risk_feedback_events, attack_arena_runs TO payguard_audit_verifier;
+GRANT SELECT, INSERT, UPDATE ON risk_evaluations, risk_feedback_events, attack_arena_runs TO kynex_app;
+GRANT SELECT ON risk_evaluations, risk_feedback_events, attack_arena_runs TO kynex_audit_verifier;

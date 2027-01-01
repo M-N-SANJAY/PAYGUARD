@@ -12,9 +12,9 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/payguard/gateway/internal/audit"
-	"github.com/payguard/gateway/internal/crypto"
-	"github.com/payguard/gateway/internal/db"
+	"github.com/kynex/gateway/internal/audit"
+	"github.com/kynex/gateway/internal/crypto"
+	"github.com/kynex/gateway/internal/db"
 )
 
 // auditScenarios run destructive tamper tests against a dedicated disposable DB + checkpoint copy

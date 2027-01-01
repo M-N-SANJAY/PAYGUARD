@@ -14,12 +14,12 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
-	"github.com/payguard/gateway/internal/auth"
-	"github.com/payguard/gateway/internal/crypto"
-	"github.com/payguard/gateway/internal/lifecycle"
-	"github.com/payguard/gateway/internal/provider"
-	"github.com/payguard/gateway/internal/recovery"
-	"github.com/payguard/gateway/internal/worker"
+	"github.com/kynex/gateway/internal/auth"
+	"github.com/kynex/gateway/internal/crypto"
+	"github.com/kynex/gateway/internal/lifecycle"
+	"github.com/kynex/gateway/internal/provider"
+	"github.com/kynex/gateway/internal/recovery"
+	"github.com/kynex/gateway/internal/worker"
 )
 
 var (
@@ -49,7 +49,7 @@ type AuditEventInput struct {
 func appendChainedAuditEventTx(ctx context.Context, tx pgx.Tx, ev AuditEventInput) (int64, error) {
 	var lastSeq int64
 	var lastHashRaw []byte
-	if err := tx.QueryRow(ctx, "SELECT last_seq_no, last_hash FROM payguard_lock_audit_head()").Scan(&lastSeq, &lastHashRaw); err != nil {
+	if err := tx.QueryRow(ctx, "SELECT last_seq_no, last_hash FROM kynex_lock_audit_head()").Scan(&lastSeq, &lastHashRaw); err != nil {
 		return 0, fmt.Errorf("lock audit head: %w", err)
 	}
 	var prevHash [32]byte
@@ -94,7 +94,7 @@ func appendChainedAuditEventTx(ctx context.Context, tx pgx.Tx, ev AuditEventInpu
 
 	var insertedSeq int64
 	err = tx.QueryRow(ctx, `
-		SELECT payguard_append_audit_event_v2($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)
+		SELECT kynex_append_audit_event_v2($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)
 	`,
 		seqNo, eventID, ev.EventType, ev.ActorType, ev.ActorID, ev.MissionID, ev.AttemptID,
 		ts, canonBytes, canonBytes, reasons, prevHash[:], currHash[:],
@@ -1720,38 +1720,8 @@ func (r *PostgresRepository) AuthorizeWithRustOptionsTx(
 		if err := saveEvidenceSnapshotTx(ctx, tx, attemptID, req.TxID, pID, mView.OwnerUserID, mView.MissionID, mView.CurrentVersion, agentID, req.MerchantID, out.EvidenceSnapshot, ts); err != nil {
 			return nil, err
 		}
-		if err := appendEvidenceEventTx(ctx, tx, attemptID, req.TxID, pID,
-			"auth_eval:"+attemptID, "AUTHORIZATION_EVALUATED", "RUST_CORE",
-			ts, ts, map[string]any{
-				"decision":      out.Response.Decision,
-				"reason_codes":  out.Response.ReasonCodes,
-				"attempt_state": attemptState,
-				"amount_minor":  req.PriceBreakdown.FinalPayablePaise,
-				"currency":      req.Currency,
-				"ap2_verified":  out.Response.AP2Verified,
-			}); err != nil {
+		if err := recordInitialAuthorizationEventsTx(ctx, tx, attemptID, mView, req, out, attemptState, ts); err != nil {
 			return nil, err
-		}
-		if out.ApprovalConsumed && req.ApprovalToken != nil && *req.ApprovalToken != "" {
-			if err := appendEvidenceEventTx(ctx, tx, attemptID, req.TxID, pID,
-				"approval_consumed:"+*req.ApprovalToken, "USER_APPROVAL_CONSUMED", "GO_GATEWAY",
-				ts, ts, map[string]any{
-					"approval_id": *req.ApprovalToken,
-				}); err != nil {
-				return nil, err
-			}
-		}
-		if attemptState == lifecycle.AttemptHeld && out.Response.Permit != nil {
-			if err := appendEvidenceEventTx(ctx, tx, attemptID, req.TxID, pID,
-				"permit_issued:"+out.Response.Permit.PermitID, "PERMIT_ISSUED", "RUST_CORE",
-				time.Unix(out.Response.Permit.IssuedAtUnixTS, 0).UTC(), ts, map[string]any{
-					"permit_id":     out.Response.Permit.PermitID,
-					"permit_state":  lifecycle.PermitIssued,
-					"attempt_state": lifecycle.AttemptHeld,
-					"expires_at":    time.Unix(out.Response.Permit.ExpiresAtUnixTS, 0).UTC().Format(time.RFC3339),
-				}); err != nil {
-				return nil, err
-			}
 		}
 	}
 	seq, err := appendChainedAuditEventTx(ctx, tx, AuditEventInput{
@@ -2525,37 +2495,74 @@ func (r *PostgresRepository) RecordCaptureOutcomeTx(ctx context.Context, prep *P
 
 // ── Payment Attempt Inspection ──────────────────────────────────────────────────────────
 
+// AP2ArtifactRefView carries strictly non-secret artifact metadata and SHA-256 digests.
+// Verbatim signed tokens and disclosures remain exclusively in VPEB evidence bundles.
+type AP2ArtifactRefView struct {
+	Role               string `json:"role"`
+	MediaType          string `json:"media_type"`
+	Serialization      string `json:"serialization"`
+	SHA256Hex          string `json:"sha256_hex"`
+	SHA256B64URL       string `json:"sha256_b64url"`
+	VerificationResult string `json:"verification_result"`
+}
+
+// PaymentLifecycleEventView exposes ordered, whitelisted non-secret lifecycle events.
+type PaymentLifecycleEventView struct {
+	SequenceNumber int64          `json:"sequence_number"`
+	EventType      string         `json:"event_type"`
+	OccurredAt     string         `json:"occurred_at"`
+	EventSource    string         `json:"event_source"`
+	Details        map[string]any `json:"details,omitempty"`
+}
+
 type PaymentAttemptView struct {
-	AttemptID                  string    `json:"attempt_id"`
-	TxID                       string    `json:"tx_id"`
-	AgentID                    string    `json:"agent_id"`
-	AgentName                  string    `json:"agent_name,omitempty"`
-	MissionID                  string    `json:"mission_id"`
-	MissionPurpose             string    `json:"mission_purpose,omitempty"`
-	MissionOwnerUserID         string    `json:"mission_owner_user_id"`
-	MissionVersion             uint64    `json:"mission_version"`
-	MerchantID                 string    `json:"merchant_id"`
-	MerchantName               string    `json:"merchant_name,omitempty"`
-	MerchantDomain             string    `json:"merchant_domain,omitempty"`
-	MerchantVerificationStatus string    `json:"merchant_verification_status,omitempty"`
-	PayeeID                    string    `json:"payee_id"`
-	CheckoutHash               string    `json:"checkout_hash"`
-	QuotedAmountPaise          *int64    `json:"quoted_amount_paise,omitempty"`
-	AmountPaise                int64     `json:"amount_paise"`
-	Quantity                   int32     `json:"quantity"`
-	Currency                   string    `json:"currency"`
-	Decision                   string    `json:"decision"`
-	State                      string    `json:"state"`
-	ReasonCodes                []string  `json:"reason_codes"`
-	AP2Verified                *bool     `json:"ap2_verified,omitempty"`
-	PermitID                   *string   `json:"permit_id,omitempty"`
-	PermitState                *string   `json:"permit_state,omitempty"`
-	ProviderRef                *string   `json:"provider_ref,omitempty"`
-	CaptureRef                 *string   `json:"capture_ref,omitempty"`
-	ProviderIdempotencyKey     *string   `json:"provider_idempotency_key,omitempty"`
-	CaptureIdempotencyKey      *string   `json:"capture_idempotency_key,omitempty"`
-	CreatedAt                  time.Time `json:"created_at"`
-	UpdatedAt                  time.Time `json:"updated_at"`
+	AttemptID                  string                      `json:"attempt_id"`
+	TxID                       string                      `json:"tx_id"`
+	AgentID                    string                      `json:"agent_id"`
+	AgentName                  string                      `json:"agent_name,omitempty"`
+	MissionID                  string                      `json:"mission_id"`
+	MissionPurpose             string                      `json:"mission_purpose,omitempty"`
+	MissionOwnerUserID         string                      `json:"mission_owner_user_id"`
+	MissionVersion             uint64                      `json:"mission_version"`
+	MerchantID                 string                      `json:"merchant_id"`
+	MerchantName               string                      `json:"merchant_name,omitempty"`
+	MerchantDomain             string                      `json:"merchant_domain,omitempty"`
+	MerchantVerificationStatus string                      `json:"merchant_verification_status,omitempty"`
+	PayeeID                    string                      `json:"payee_id"`
+	CheckoutHash               string                      `json:"checkout_hash"`
+	QuotedAmountPaise          *int64                      `json:"quoted_amount_paise,omitempty"`
+	AmountPaise                int64                       `json:"amount_paise"`
+	Quantity                   int32                       `json:"quantity"`
+	Currency                   string                      `json:"currency"`
+	Decision                   string                      `json:"decision"`
+	State                      string                      `json:"state"`
+	ReasonCodes                []string                    `json:"reason_codes"`
+	AP2Verified                *bool                       `json:"ap2_verified,omitempty"`
+	AP2FlowMode                *string                     `json:"ap2_flow_mode,omitempty"`
+	AP2VerificationStatus      *string                     `json:"ap2_verification_status,omitempty"`
+	AP2VerificationErrors      []string                    `json:"ap2_verification_errors,omitempty"`
+	AP2TransactionID           *string                     `json:"ap2_transaction_id,omitempty"`
+	AP2ClosedLeafHash          *string                     `json:"ap2_closed_leaf_hash,omitempty"`
+	AP2ContextID               *string                     `json:"ap2_context_id,omitempty"`
+	AP2TaskID                  *string                     `json:"ap2_task_id,omitempty"`
+	PaymentCredentialRef       *string                     `json:"payment_credential_ref,omitempty"`
+	AP2ReceiptRef              *string                     `json:"ap2_receipt_ref,omitempty"`
+	AP2ReceiptStatus           *string                     `json:"ap2_receipt_status,omitempty"`
+	AP2ReceiptFormat           *string                     `json:"ap2_receipt_format,omitempty"`
+	AP2ReceiptSHA256           *string                     `json:"ap2_receipt_sha256,omitempty"`
+	AP2Artifacts               []AP2ArtifactRefView        `json:"ap2_artifacts,omitempty"`
+	CapabilityGrantID          *string                     `json:"capability_grant_id,omitempty"`
+	PermitID                   *string                     `json:"permit_id,omitempty"`
+	PermitState                *string                     `json:"permit_state,omitempty"`
+	ProviderRef                *string                     `json:"provider_ref,omitempty"`
+	CaptureRef                 *string                     `json:"capture_ref,omitempty"`
+	ProviderCode               *string                     `json:"provider_code,omitempty"`
+	SettlementStatus           string                      `json:"settlement_status,omitempty"`
+	ProviderIdempotencyKey     *string                     `json:"provider_idempotency_key,omitempty"`
+	CaptureIdempotencyKey      *string                     `json:"capture_idempotency_key,omitempty"`
+	LifecycleEvents            []PaymentLifecycleEventView `json:"lifecycle_events,omitempty"`
+	CreatedAt                  time.Time                   `json:"created_at"`
+	UpdatedAt                  time.Time                   `json:"updated_at"`
 }
 
 const selectPaymentAttemptViewSQL = `
@@ -2565,18 +2572,50 @@ const selectPaymentAttemptViewSQL = `
 	       COALESCE(mc.canonical_domain, ''), COALESCE(mc.verification_status, ''),
 	       a.payee_id, a.checkout_hash, a.amount_paise, a.quantity,
 	       a.currency, a.decision, a.state, a.reason_codes,
-	       p.permit_id, p.state, a.provider_ref, a.capture_ref,
+	       p.permit_id, p.state, a.provider_ref, a.capture_ref, a.provider_code,
 	       a.provider_idempotency_key, a.capture_idempotency_key,
+	       a.ap2_closed_leaf_hash, cg.grant_id::text, s.snapshot_json,
 	       a.response_json, a.created_at, a.updated_at
 	FROM payment_attempts a
 	JOIN missions m ON m.mission_id = a.mission_id
 	LEFT JOIN permits p ON p.attempt_id = a.attempt_id
 	LEFT JOIN merchants mc ON mc.merchant_id = a.merchant_id
 	LEFT JOIN agents ag ON ag.agent_id = a.agent_id
+	LEFT JOIN payment_evidence_snapshots s ON s.attempt_id = a.attempt_id
+	LEFT JOIN LATERAL (
+		SELECT grant_id
+		FROM capability_grants
+		WHERE agent_id = a.agent_id AND mission_id = a.mission_id
+		ORDER BY issued_at DESC
+		LIMIT 1
+	) cg ON TRUE
 `
+
+func deriveAttemptSettlementStatus(state string, permitState *string) string {
+	ps := ""
+	if permitState != nil {
+		ps = strings.ToUpper(*permitState)
+	}
+	switch strings.ToUpper(state) {
+	case lifecycle.AttemptSucceeded:
+		return "CAPTURED"
+	case lifecycle.AttemptProviderAuthorized:
+		return "AUTHORIZED_AT_PROVIDER_NOT_CAPTURED"
+	case lifecycle.AttemptFailed:
+		if ps == lifecycle.PermitProviderDeclined {
+			return "DECLINED"
+		}
+		return "NOT_SETTLED"
+	case lifecycle.AttemptUnknown:
+		return "UNKNOWN_IN_DOUBT"
+	default:
+		return "NOT_SETTLED"
+	}
+}
 
 func scanPaymentAttemptView(row pgx.Row) (*PaymentAttemptView, error) {
 	var v PaymentAttemptView
+	var snapRaw []byte
 	var respRaw []byte
 	err := row.Scan(
 		&v.AttemptID, &v.TxID, &v.AgentID, &v.AgentName,
@@ -2585,8 +2624,9 @@ func scanPaymentAttemptView(row pgx.Row) (*PaymentAttemptView, error) {
 		&v.MerchantDomain, &v.MerchantVerificationStatus,
 		&v.PayeeID, &v.CheckoutHash, &v.AmountPaise, &v.Quantity,
 		&v.Currency, &v.Decision, &v.State, &v.ReasonCodes,
-		&v.PermitID, &v.PermitState, &v.ProviderRef, &v.CaptureRef,
+		&v.PermitID, &v.PermitState, &v.ProviderRef, &v.CaptureRef, &v.ProviderCode,
 		&v.ProviderIdempotencyKey, &v.CaptureIdempotencyKey,
+		&v.AP2ClosedLeafHash, &v.CapabilityGrantID, &snapRaw,
 		&respRaw, &v.CreatedAt, &v.UpdatedAt,
 	)
 	if err != nil {
@@ -2598,6 +2638,7 @@ func scanPaymentAttemptView(row pgx.Row) (*PaymentAttemptView, error) {
 	if v.ReasonCodes == nil {
 		v.ReasonCodes = []string{}
 	}
+	v.SettlementStatus = deriveAttemptSettlementStatus(v.State, v.PermitState)
 	if len(respRaw) > 0 {
 		var meta struct {
 			ExpectedAmountPaise *int64 `json:"expected_amount_paise"`
@@ -2608,11 +2649,212 @@ func scanPaymentAttemptView(row pgx.Row) (*PaymentAttemptView, error) {
 			v.AP2Verified = meta.AP2Verified
 		}
 	}
+	if len(snapRaw) > 0 {
+		var snap struct {
+			AP2Evidence struct {
+				Present                bool     `json:"present"`
+				FlowMode               *string  `json:"flow_mode"`
+				VerificationStatus     string   `json:"verification_status"`
+				VerificationErrorCodes []string `json:"verification_error_codes"`
+				Bindings               *struct {
+					PaymentTransactionID  *string `json:"payment_transaction_id"`
+					ClosedPaymentLeafHash *string `json:"closed_payment_leaf_hash"`
+				} `json:"bindings"`
+				Artifacts []AP2ArtifactRefView `json:"artifacts"`
+			} `json:"ap2_evidence"`
+		}
+		if json.Unmarshal(snapRaw, &snap) == nil && snap.AP2Evidence.Present {
+			if snap.AP2Evidence.FlowMode != nil && *snap.AP2Evidence.FlowMode != "" {
+				fm := *snap.AP2Evidence.FlowMode
+				v.AP2FlowMode = &fm
+			}
+			if snap.AP2Evidence.VerificationStatus != "" {
+				vs := snap.AP2Evidence.VerificationStatus
+				v.AP2VerificationStatus = &vs
+			}
+			if len(snap.AP2Evidence.VerificationErrorCodes) > 0 {
+				v.AP2VerificationErrors = snap.AP2Evidence.VerificationErrorCodes
+			}
+			if snap.AP2Evidence.Bindings != nil {
+				if snap.AP2Evidence.Bindings.PaymentTransactionID != nil && *snap.AP2Evidence.Bindings.PaymentTransactionID != "" {
+					tid := *snap.AP2Evidence.Bindings.PaymentTransactionID
+					v.AP2TransactionID = &tid
+				}
+				if (v.AP2ClosedLeafHash == nil || *v.AP2ClosedLeafHash == "") &&
+					snap.AP2Evidence.Bindings.ClosedPaymentLeafHash != nil && *snap.AP2Evidence.Bindings.ClosedPaymentLeafHash != "" {
+					lh := *snap.AP2Evidence.Bindings.ClosedPaymentLeafHash
+					v.AP2ClosedLeafHash = &lh
+				}
+			}
+			if len(snap.AP2Evidence.Artifacts) > 0 {
+				v.AP2Artifacts = snap.AP2Evidence.Artifacts
+			}
+		}
+	}
 	return &v, nil
 }
 
+var allowedActivityEventKeys = map[string]struct{}{
+	"decision":                {},
+	"attempt_state":           {},
+	"permit_state":            {},
+	"permit_id":               {},
+	"provider_ref":            {},
+	"capture_ref":             {},
+	"provider_code":           {},
+	"reason_codes":            {},
+	"amount_minor":            {},
+	"currency":                {},
+	"ap2_verified":            {},
+	"flow_mode":               {},
+	"ap2_context_id":          {},
+	"ap2_task_id":             {},
+	"payment_credential_ref":  {},
+	"receipt_type":            {},
+	"status":                  {},
+	"reference":               {},
+	"receipt_signed":          {},
+	"receipt_format":          {},
+	"receipt_sha256_hex":      {},
+	"payment_id":              {},
+	"order_id":                {},
+	"psp_confirmation_id":     {},
+	"network_confirmation_id": {},
+	"issuer":                  {},
+	"error_code":              {},
+	"error_description":       {},
+	"approval_id":             {},
+	"reason":                  {},
+	"protocol":                {},
+	"spec_version":            {},
+}
+
+func filterNonSecretEventDetails(raw map[string]any) map[string]any {
+	if len(raw) == 0 {
+		return nil
+	}
+	out := make(map[string]any)
+	for k, val := range raw {
+		if _, ok := allowedActivityEventKeys[k]; ok {
+			out[k] = val
+		}
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
+func (r *PostgresRepository) hydratePaymentAttemptEvents(ctx context.Context, views []PaymentAttemptView) error {
+	if len(views) == 0 {
+		return nil
+	}
+	ids := make([]string, 0, len(views))
+	idxByAttempt := make(map[string]int, len(views))
+	for i := range views {
+		if views[i].AttemptID == "" {
+			continue
+		}
+		ids = append(ids, views[i].AttemptID)
+		idxByAttempt[views[i].AttemptID] = i
+	}
+	if len(ids) == 0 {
+		return nil
+	}
+	rows, err := r.pool.Query(ctx, `
+		SELECT attempt_id::text, sequence_no, event_type, occurred_at, event_source, payload_json
+		FROM payment_evidence_events
+		WHERE attempt_id = ANY($1)
+		ORDER BY attempt_id, sequence_no ASC
+	`, ids)
+	if err != nil {
+		// Gracefully preserve base attempt rows if evidence table is unavailable in legacy test DBs.
+		if isEvidenceSchemaError(err) {
+			return nil
+		}
+		return err
+	}
+	defer rows.Close()
+
+	for rows.Next() {
+		var (
+			attemptID  string
+			seqNo      int64
+			evType     string
+			occ        time.Time
+			source     string
+			payloadRaw []byte
+		)
+		if err := rows.Scan(&attemptID, &seqNo, &evType, &occ, &source, &payloadRaw); err != nil {
+			return err
+		}
+		idx, ok := idxByAttempt[attemptID]
+		if !ok {
+			continue
+		}
+		var rawMap map[string]any
+		if len(payloadRaw) > 0 {
+			_ = json.Unmarshal(payloadRaw, &rawMap)
+		}
+		details := filterNonSecretEventDetails(rawMap)
+		views[idx].LifecycleEvents = append(views[idx].LifecycleEvents, PaymentLifecycleEventView{
+			SequenceNumber: seqNo,
+			EventType:      evType,
+			OccurredAt:     occ.UTC().Format(time.RFC3339),
+			EventSource:    source,
+			Details:        details,
+		})
+		if evType == "AP2_CORRELATION_RECORDED" && details != nil {
+			if s, ok := details["ap2_context_id"].(string); ok && s != "" {
+				v := s
+				views[idx].AP2ContextID = &v
+			}
+			if s, ok := details["ap2_task_id"].(string); ok && s != "" {
+				v := s
+				views[idx].AP2TaskID = &v
+			}
+			if s, ok := details["payment_credential_ref"].(string); ok && s != "" {
+				v := s
+				views[idx].PaymentCredentialRef = &v
+			}
+			if views[idx].AP2FlowMode == nil {
+				if s, ok := details["flow_mode"].(string); ok && s != "" {
+					v := s
+					views[idx].AP2FlowMode = &v
+				}
+			}
+		} else if evType == "AP2_RECEIPT_RECORDED" && details != nil {
+			if s, ok := details["reference"].(string); ok && s != "" {
+				v := s
+				views[idx].AP2ReceiptRef = &v
+			}
+			if s, ok := details["status"].(string); ok && s != "" {
+				v := s
+				views[idx].AP2ReceiptStatus = &v
+			}
+			if s, ok := details["receipt_format"].(string); ok && s != "" {
+				v := s
+				views[idx].AP2ReceiptFormat = &v
+			}
+			if s, ok := details["receipt_sha256_hex"].(string); ok && s != "" {
+				v := s
+				views[idx].AP2ReceiptSHA256 = &v
+			}
+		}
+	}
+	return rows.Err()
+}
+
 func (r *PostgresRepository) GetPaymentAttemptByTxID(ctx context.Context, txID string) (*PaymentAttemptView, error) {
-	return scanPaymentAttemptView(r.pool.QueryRow(ctx, selectPaymentAttemptViewSQL+" WHERE a.tx_id = $1", txID))
+	v, err := scanPaymentAttemptView(r.pool.QueryRow(ctx, selectPaymentAttemptViewSQL+" WHERE a.tx_id = $1", txID))
+	if err != nil {
+		return nil, err
+	}
+	slice := []PaymentAttemptView{*v}
+	if err := r.hydratePaymentAttemptEvents(ctx, slice); err != nil {
+		return nil, err
+	}
+	return &slice[0], nil
 }
 
 // ListPaymentAttemptsByOwner returns strictly owner-scoped payment attempts newest-first.
@@ -2650,7 +2892,13 @@ func (r *PostgresRepository) ListPaymentAttemptsByOwner(ctx context.Context, own
 		}
 		out = append(out, *v)
 	}
-	return out, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	if err := r.hydratePaymentAttemptEvents(ctx, out); err != nil {
+		return nil, err
+	}
+	return out, nil
 }
 
 // CancelAskUserAttemptTx durably cancels a paused ASK_USER payment attempt owned by ownerUserID,
@@ -3233,7 +3481,7 @@ func (r *PostgresRepository) ApplyReconciliationOutcomeTx(ctx context.Context, w
 func (r *PostgresRepository) GetAuditChainHead(ctx context.Context) (int64, [32]byte, error) {
 	var seqNo int64
 	var h []byte
-	err := r.pool.QueryRow(ctx, "SELECT last_seq_no, last_hash FROM payguard_lock_audit_head()").Scan(&seqNo, &h)
+	err := r.pool.QueryRow(ctx, "SELECT last_seq_no, last_hash FROM kynex_lock_audit_head()").Scan(&seqNo, &h)
 	if err != nil {
 		return 0, [32]byte{}, err
 	}
@@ -3896,6 +4144,176 @@ func resumeAskUserAttemptTx(
 		return nil, err
 	}
 	return &AuthorizeTxResult{Output: out, AttemptID: attemptID, AuditSeqNo: seq}, nil
+}
+
+// recordInitialAuthorizationEventsTx appends ordered lifecycle events for a new payment attempt.
+// AP2 requests additionally record explicit intake, AP2 verification, and authorization-start events;
+// non-AP2 requests preserve their exact existing event sequence.
+func recordInitialAuthorizationEventsTx(
+	ctx context.Context,
+	tx pgx.Tx,
+	attemptID string,
+	mView *MissionView,
+	req worker.RustAuthorizationRequest,
+	out *worker.AuthoritativeEvalOutput,
+	attemptState string,
+	ts time.Time,
+) error {
+	pID := permitIDPtr(out.Response.Permit)
+	if len(req.AP2Bundle) > 0 {
+		if err := appendEvidenceEventTx(ctx, tx, attemptID, req.TxID, pID,
+			"payment_received:"+attemptID, "PAYMENT_REQUEST_RECEIVED", "GO_GATEWAY",
+			ts, ts, map[string]any{
+				"tx_id":         req.TxID,
+				"mission_id":    mView.MissionID,
+				"merchant_id":   req.MerchantID,
+				"payee_id":      req.PayeeID,
+				"amount_minor":  req.PriceBreakdown.FinalPayablePaise,
+				"currency":      req.Currency,
+				"attempt_state": lifecycle.AttemptReceived,
+				"protocol":      "AP2",
+			}); err != nil {
+			return err
+		}
+		if out.Response.AP2Verified != nil {
+			if err := appendEvidenceEventTx(ctx, tx, attemptID, req.TxID, pID,
+				"ap2_verify_started:"+attemptID, "AP2_VERIFICATION_STARTED", "RUST_CORE",
+				ts, ts, map[string]any{
+					"tx_id":        req.TxID,
+					"protocol":     "AP2",
+					"spec_version": "v0.2",
+				}); err != nil {
+				return err
+			}
+			if *out.Response.AP2Verified {
+				if err := appendEvidenceEventTx(ctx, tx, attemptID, req.TxID, pID,
+					"ap2_verify_result:"+attemptID, "AP2_VERIFICATION_PASSED", "RUST_CORE",
+					ts, ts, map[string]any{
+						"tx_id":        req.TxID,
+						"ap2_verified": true,
+					}); err != nil {
+					return err
+				}
+			} else {
+				if err := appendEvidenceEventTx(ctx, tx, attemptID, req.TxID, pID,
+					"ap2_verify_result:"+attemptID, "AP2_VERIFICATION_FAILED", "RUST_CORE",
+					ts, ts, map[string]any{
+						"tx_id":        req.TxID,
+						"ap2_verified": false,
+						"reason_codes": out.Response.ReasonCodes,
+					}); err != nil {
+					return err
+				}
+			}
+		}
+		if err := appendEvidenceEventTx(ctx, tx, attemptID, req.TxID, pID,
+			"auth_started:"+attemptID, "AUTHORIZATION_STARTED", "RUST_CORE",
+			ts, ts, map[string]any{
+				"tx_id":           req.TxID,
+				"mission_id":      mView.MissionID,
+				"mission_version": mView.CurrentVersion,
+			}); err != nil {
+			return err
+		}
+	}
+	if err := appendEvidenceEventTx(ctx, tx, attemptID, req.TxID, pID,
+		"auth_eval:"+attemptID, "AUTHORIZATION_EVALUATED", "RUST_CORE",
+		ts, ts, map[string]any{
+			"decision":      out.Response.Decision,
+			"reason_codes":  out.Response.ReasonCodes,
+			"attempt_state": attemptState,
+			"amount_minor":  req.PriceBreakdown.FinalPayablePaise,
+			"currency":      req.Currency,
+			"ap2_verified":  out.Response.AP2Verified,
+		}); err != nil {
+		return err
+	}
+	if out.ApprovalConsumed && req.ApprovalToken != nil && *req.ApprovalToken != "" {
+		if err := appendEvidenceEventTx(ctx, tx, attemptID, req.TxID, pID,
+			"approval_consumed:"+*req.ApprovalToken, "USER_APPROVAL_CONSUMED", "GO_GATEWAY",
+			ts, ts, map[string]any{
+				"approval_id": *req.ApprovalToken,
+			}); err != nil {
+			return err
+		}
+	}
+	if attemptState == lifecycle.AttemptHeld && out.Response.Permit != nil {
+		if err := appendEvidenceEventTx(ctx, tx, attemptID, req.TxID, pID,
+			"permit_issued:"+out.Response.Permit.PermitID, "PERMIT_ISSUED", "RUST_CORE",
+			time.Unix(out.Response.Permit.IssuedAtUnixTS, 0).UTC(), ts, map[string]any{
+				"permit_id":     out.Response.Permit.PermitID,
+				"permit_state":  lifecycle.PermitIssued,
+				"attempt_state": lifecycle.AttemptHeld,
+				"expires_at":    time.Unix(out.Response.Permit.ExpiresAtUnixTS, 0).UTC().Format(time.RFC3339),
+			}); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// UpdateMerchantAP2PublicJWKTx replaces a registered merchant's EC P-256 public JWK atomically.
+// Private JWKs containing scalar "d" are strictly rejected.
+func (r *PostgresRepository) UpdateMerchantAP2PublicJWKTx(
+	ctx context.Context,
+	merchantID string,
+	ap2PublicJWK json.RawMessage,
+	actorID string,
+	now time.Time,
+) (*MerchantView, error) {
+	trimmed := strings.TrimSpace(string(ap2PublicJWK))
+	if trimmed == "" || trimmed == "null" || !strings.HasPrefix(trimmed, "{") {
+		return nil, errors.New("ap2_public_jwk must be a non-null JSON object")
+	}
+	var jwkMap map[string]any
+	if err := json.Unmarshal([]byte(trimmed), &jwkMap); err != nil {
+		return nil, errors.New("ap2_public_jwk must be valid JSON")
+	}
+	if _, hasPriv := jwkMap["d"]; hasPriv {
+		return nil, errors.New("ap2_public_jwk must not contain private field 'd'")
+	}
+	kty, _ := jwkMap["kty"].(string)
+	crv, _ := jwkMap["crv"].(string)
+	x, _ := jwkMap["x"].(string)
+	y, _ := jwkMap["y"].(string)
+	if kty != "EC" || crv != "P-256" || strings.TrimSpace(x) == "" || strings.TrimSpace(y) == "" {
+		return nil, errors.New("ap2_public_jwk must be an EC P-256 public JWK with x and y coordinates")
+	}
+
+	tx, err := r.pool.Begin(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback(ctx)
+
+	ts := now.UTC()
+	var exists int
+	if err := tx.QueryRow(ctx, "SELECT 1 FROM merchants WHERE merchant_id = $1 FOR UPDATE", merchantID).Scan(&exists); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, ErrNotFound
+		}
+		return nil, err
+	}
+	if _, err := tx.Exec(ctx, `
+		UPDATE merchants SET ap2_public_jwk = $2, updated_at = $3 WHERE merchant_id = $1
+	`, merchantID, []byte(trimmed), ts); err != nil {
+		return nil, err
+	}
+	actor := actorID
+	kid, _ := jwkMap["kid"].(string)
+	if _, err := appendChainedAuditEventTx(ctx, tx, AuditEventInput{
+		EventType: "MERCHANT_AP2_KEY_UPDATED",
+		ActorType: "ADMIN",
+		ActorID:   &actor,
+		Payload:   map[string]any{"merchant_id": merchantID, "kty": kty, "crv": crv, "kid": kid},
+		Now:       ts,
+	}); err != nil {
+		return nil, err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return nil, err
+	}
+	return r.GetMerchantWithKeys(ctx, merchantID)
 }
 
 // RecordAP2EvidenceEventTx appends a non-secret AP2 correlation or receipt event and audit record

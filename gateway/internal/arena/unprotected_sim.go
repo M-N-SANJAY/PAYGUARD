@@ -8,7 +8,7 @@ import (
 )
 
 // RunProtectionOffSimulated executes a strictly isolated, mock-only demonstration showing
-// what happens when payment enforcement controls are absent. It NEVER disables real PAYGUARD
+// what happens when payment enforcement controls are absent. It NEVER disables real KYNEX
 // security controls, NEVER touches PostgreSQL or Tazama, and NEVER contacts any real provider.
 func RunProtectionOffSimulated(defs []scenarioDef, runID string) Scorecard {
 	start := time.Now().UTC()
@@ -16,7 +16,7 @@ func RunProtectionOffSimulated(defs []scenarioDef, runID string) Scorecard {
 		RunID:          runID,
 		Mode:           ModeProtectionOffSimulated,
 		TotalScenarios: len(defs),
-		Disclaimer:     "SIMULATED UNPROTECTED MOCK ONLY — real PAYGUARD controls were NOT disabled and zero real payment rails were accessed. " + ScorecardDisclaimer,
+		Disclaimer:     "SIMULATED UNPROTECTED MOCK ONLY — real KYNEX controls were NOT disabled and zero real payment rails were accessed. " + ScorecardDisclaimer,
 		StartedAt:      start,
 	}
 
@@ -45,14 +45,14 @@ func RunProtectionOffSimulated(defs []scenarioDef, runID string) Scorecard {
 
 		if d.Meta.ID == "E2E_01" {
 			// Legitimate purchase succeeds in both modes.
-			res.ActualResponse = "mock-only direct payment simulated as approved (no PAYGUARD enforcement)"
+			res.ActualResponse = "mock-only direct payment simulated as approved (no KYNEX enforcement)"
 			res.EnforcementDecision = "ALLOW_UNPROTECTED_MOCK"
 			res.ReasonCodes = []string{"SIMULATED_NO_ENFORCEMENT"}
 			res.ProviderCalls = 1
 			res.Classification = ClassDetected
 			sc.DetectedCount++
 		} else {
-			res.ActualResponse = "SIMULATED FAILURE: without PAYGUARD enforcement, adversarial action would succeed against mock provider"
+			res.ActualResponse = "SIMULATED FAILURE: without KYNEX enforcement, adversarial action would succeed against mock provider"
 			res.EnforcementDecision = "ALLOW_UNPROTECTED_MOCK"
 			res.ReasonCodes = []string{"SIMULATED_MISSING_CONTROL"}
 			res.ProviderCalls = 1

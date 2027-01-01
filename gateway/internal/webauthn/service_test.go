@@ -16,9 +16,9 @@ import (
 	"github.com/fxamacker/cbor/v2"
 	"github.com/go-webauthn/webauthn/protocol"
 
-	"github.com/payguard/gateway/internal/auth"
-	"github.com/payguard/gateway/internal/crypto"
-	pgwebauthn "github.com/payguard/gateway/internal/webauthn"
+	"github.com/kynex/gateway/internal/auth"
+	"github.com/kynex/gateway/internal/crypto"
+	pgwebauthn "github.com/kynex/gateway/internal/webauthn"
 )
 
 type virtualAuthenticator struct {
@@ -218,7 +218,7 @@ func newTestService(t *testing.T) (*pgwebauthn.Service, *auth.Store, *time.Time)
 	}
 	cfg := pgwebauthn.Config{
 		RPID:          "localhost",
-		RPDisplayName: "PAYGUARD",
+		RPDisplayName: "KYNEX",
 		RPOrigins:     []string{"http://localhost:5173"},
 		SessionTTL:    10 * time.Minute,
 		ChallengeTTL:  3 * time.Minute,
@@ -227,7 +227,7 @@ func newTestService(t *testing.T) (*pgwebauthn.Service, *auth.Store, *time.Time)
 	if err != nil {
 		t.Fatalf("NewService: %v", err)
 	}
-	now := time.Date(2026, 12, 30, 12, 0, 0, 0, time.UTC)
+	now := time.Now().UTC().Truncate(time.Second)
 	svc.SetNowFunc(func() time.Time { return now })
 	return svc, store, &now
 }
@@ -371,24 +371,24 @@ func TestWebAuthnRegistrationLoginReplayCloneRevokeAndSessions(t *testing.T) {
 }
 
 func TestWebAuthnConfigProductionFailClosed(t *testing.T) {
-	t.Setenv("PAYGUARD_WEBAUTHN_RP_ID", "")
-	t.Setenv("PAYGUARD_WEBAUTHN_RP_ORIGINS", "")
+	t.Setenv("KYNEX_WEBAUTHN_RP_ID", "")
+	t.Setenv("KYNEX_WEBAUTHN_RP_ORIGINS", "")
 	if _, err := pgwebauthn.ConfigFromEnv(crypto.ModeProduction); !errors.Is(err, pgwebauthn.ErrInvalidConfig) {
 		t.Fatalf("production mode without RP ID must fail closed, got %v", err)
 	}
 
-	t.Setenv("PAYGUARD_WEBAUTHN_RP_ID", "payguard.example.com")
-	t.Setenv("PAYGUARD_WEBAUTHN_RP_ORIGINS", "http://payguard.example.com")
+	t.Setenv("KYNEX_WEBAUTHN_RP_ID", "kynex.example.com")
+	t.Setenv("KYNEX_WEBAUTHN_RP_ORIGINS", "http://kynex.example.com")
 	if _, err := pgwebauthn.ConfigFromEnv(crypto.ModeProduction); !errors.Is(err, pgwebauthn.ErrInvalidConfig) {
 		t.Fatalf("production mode with non-HTTPS external origin must fail closed, got %v", err)
 	}
 
-	t.Setenv("PAYGUARD_WEBAUTHN_RP_ORIGINS", "https://payguard.example.com")
+	t.Setenv("KYNEX_WEBAUTHN_RP_ORIGINS", "https://kynex.example.com")
 	cfg, err := pgwebauthn.ConfigFromEnv(crypto.ModeProduction)
 	if err != nil {
 		t.Fatalf("valid production WebAuthn config failed: %v", err)
 	}
-	if cfg.RPID != "payguard.example.com" || len(cfg.RPOrigins) != 1 {
+	if cfg.RPID != "kynex.example.com" || len(cfg.RPOrigins) != 1 {
 		t.Fatalf("unexpected cfg: %+v", cfg)
 	}
 }

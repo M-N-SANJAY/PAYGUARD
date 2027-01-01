@@ -26,7 +26,6 @@ export class ApiClientError extends Error {
   }
 }
 
-const SESSION_KEY = 'payguard_session_token';
 let memoryToken: string | null = null;
 let onUnauthorized: (() => void) | null = null;
 
@@ -35,30 +34,11 @@ export function setUnauthorizedHandler(fn: (() => void) | null): void {
 }
 
 export function getSessionToken(): string | null {
-  if (memoryToken) return memoryToken;
-  try {
-    const stored = window.sessionStorage.getItem(SESSION_KEY);
-    if (stored) {
-      memoryToken = stored;
-      return stored;
-    }
-  } catch {
-    // Ignore storage access errors in restricted browsers
-  }
-  return null;
+  return memoryToken;
 }
 
 export function setSessionToken(token: string | null): void {
   memoryToken = token;
-  try {
-    if (token) {
-      window.sessionStorage.setItem(SESSION_KEY, token);
-    } else {
-      window.sessionStorage.removeItem(SESSION_KEY);
-    }
-  } catch {
-    // Ignore storage errors
-  }
 }
 
 function classifyStatus(status: number): ApiErrorKind {
@@ -120,7 +100,7 @@ export async function apiRequest<T>(
       signal: options.signal,
     });
   } catch (err) {
-    const msg = err instanceof Error ? err.message : 'Unable to reach PAYGUARD gateway.';
+    const msg = err instanceof Error ? err.message : 'Unable to reach KYNEX gateway.';
     throw new ApiClientError('NETWORK_ERROR', 0, 'NETWORK_ERROR', msg);
   }
 

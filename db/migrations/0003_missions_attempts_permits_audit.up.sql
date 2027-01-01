@@ -175,10 +175,10 @@ CREATE TRIGGER trg_audit_events_immutable
     FOR EACH ROW
     EXECUTE FUNCTION prevent_audit_events_mutation();
 
--- SECURITY DEFINER append helper owned by payguard_audit_writer so payguard_app can
+-- SECURITY DEFINER append helper owned by kynex_audit_writer so kynex_app can
 -- record audit events atomically inside authorization transactions without holding direct
 -- table write privileges on audit_events.
-CREATE OR REPLACE FUNCTION payguard_append_audit_event(
+CREATE OR REPLACE FUNCTION kynex_append_audit_event(
     p_event_id UUID,
     p_event_type VARCHAR,
     p_actor_type VARCHAR,
@@ -227,16 +227,16 @@ BEGIN
 END;
 $$;
 
-ALTER FUNCTION payguard_append_audit_event(
+ALTER FUNCTION kynex_append_audit_event(
     UUID, VARCHAR, VARCHAR, VARCHAR, VARCHAR, UUID, JSONB, TEXT[], BYTEA, BYTEA
-) OWNER TO payguard_audit_writer;
+) OWNER TO kynex_audit_writer;
 
 -- Strict least-privilege grants
-REVOKE ALL ON ALL TABLES IN SCHEMA public FROM PUBLIC, payguard_app, payguard_audit_writer, payguard_audit_verifier;
-REVOKE ALL ON ALL SEQUENCES IN SCHEMA public FROM PUBLIC, payguard_app, payguard_audit_writer, payguard_audit_verifier;
-REVOKE ALL ON ALL FUNCTIONS IN SCHEMA public FROM PUBLIC, payguard_app, payguard_audit_writer, payguard_audit_verifier;
+REVOKE ALL ON ALL TABLES IN SCHEMA public FROM PUBLIC, kynex_app, kynex_audit_writer, kynex_audit_verifier;
+REVOKE ALL ON ALL SEQUENCES IN SCHEMA public FROM PUBLIC, kynex_app, kynex_audit_writer, kynex_audit_verifier;
+REVOKE ALL ON ALL FUNCTIONS IN SCHEMA public FROM PUBLIC, kynex_app, kynex_audit_writer, kynex_audit_verifier;
 
--- payguard_app: operational read/write; append-only on mission_versions, agent_request_nonces, consumed_ap2_mandates;
+-- kynex_app: operational read/write; append-only on mission_versions, agent_request_nonces, consumed_ap2_mandates;
 -- NO direct INSERT/UPDATE/DELETE on audit_events (must go through SECURITY DEFINER helper).
 GRANT SELECT, INSERT, UPDATE ON
     cryptographic_keys,
@@ -251,26 +251,26 @@ GRANT SELECT, INSERT, UPDATE ON
     approvals,
     payment_attempts,
     permits
-TO payguard_app;
+TO kynex_app;
 
 GRANT SELECT, INSERT ON
     mission_versions,
     agent_request_nonces,
     consumed_ap2_mandates
-TO payguard_app;
+TO kynex_app;
 
-GRANT EXECUTE ON FUNCTION payguard_append_audit_event(
+GRANT EXECUTE ON FUNCTION kynex_append_audit_event(
     UUID, VARCHAR, VARCHAR, VARCHAR, VARCHAR, UUID, JSONB, TEXT[], BYTEA, BYTEA
-) TO payguard_app;
+) TO kynex_app;
 
--- payguard_audit_writer: append & read audit_events only; zero access to operational/secret tables.
-GRANT SELECT, INSERT ON audit_events TO payguard_audit_writer;
-GRANT USAGE, SELECT ON SEQUENCE audit_events_seq_no_seq TO payguard_audit_writer;
-GRANT EXECUTE ON FUNCTION payguard_append_audit_event(
+-- kynex_audit_writer: append & read audit_events only; zero access to operational/secret tables.
+GRANT SELECT, INSERT ON audit_events TO kynex_audit_writer;
+GRANT USAGE, SELECT ON SEQUENCE audit_events_seq_no_seq TO kynex_audit_writer;
+GRANT EXECUTE ON FUNCTION kynex_append_audit_event(
     UUID, VARCHAR, VARCHAR, VARCHAR, VARCHAR, UUID, JSONB, TEXT[], BYTEA, BYTEA
-) TO payguard_audit_writer;
+) TO kynex_audit_writer;
 
--- payguard_audit_verifier: read-only verification view; zero writes and zero access to sessions/users/webauthn secrets.
+-- kynex_audit_verifier: read-only verification view; zero writes and zero access to sessions/users/webauthn secrets.
 GRANT SELECT ON
     audit_events,
     missions,
@@ -278,4 +278,4 @@ GRANT SELECT ON
     payment_attempts,
     permits,
     cryptographic_keys
-TO payguard_audit_verifier;
+TO kynex_audit_verifier;

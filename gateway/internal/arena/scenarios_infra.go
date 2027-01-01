@@ -8,10 +8,10 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/payguard/gateway/internal/db"
-	"github.com/payguard/gateway/internal/provider"
-	"github.com/payguard/gateway/internal/server"
-	"github.com/payguard/gateway/internal/tazama"
+	"github.com/kynex/gateway/internal/db"
+	"github.com/kynex/gateway/internal/provider"
+	"github.com/kynex/gateway/internal/server"
+	"github.com/kynex/gateway/internal/tazama"
 )
 
 func infraScenarios() []scenarioDef {
@@ -27,7 +27,7 @@ func infraScenarios() []scenarioDef {
 	makeDownDBServer := func(s *Sandbox) (*httptest.Server, *db.PostgresRepository) {
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 		defer cancel()
-		badRepo, err := db.NewPostgresRepository(ctx, "postgres://payguard_app:wrong@127.0.0.1:1/payguard?sslmode=disable&connect_timeout=1", arenaAdminToken)
+		badRepo, err := db.NewPostgresRepository(ctx, "postgres://kynex_app:wrong@127.0.0.1:1/kynex?sslmode=disable&connect_timeout=1", arenaAdminToken)
 		if err != nil {
 			// pgxpool connects lazily on first query unless pinged; fall back gracefully.
 			return nil, nil

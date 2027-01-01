@@ -1,6 +1,6 @@
 -- 0003_missions_attempts_permits_audit.down.sql
 
-DROP FUNCTION IF EXISTS payguard_append_audit_event(
+DROP FUNCTION IF EXISTS kynex_append_audit_event(
     UUID, VARCHAR, VARCHAR, VARCHAR, VARCHAR, UUID, JSONB, TEXT[], BYTEA, BYTEA
 );
 DROP TRIGGER IF EXISTS trg_audit_events_immutable ON audit_events;

@@ -12,8 +12,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/payguard/gateway/internal/evidence"
-	"github.com/payguard/gateway/internal/server"
+	"github.com/kynex/gateway/internal/evidence"
+	"github.com/kynex/gateway/internal/server"
 )
 
 func sha256B64URL(s string) string {
@@ -112,7 +112,7 @@ receipt_jwt = create_jwt(
     private_key=receipt_key,
 )
 bundle = {
-    "contract_version": "payguard.ap2.v1",
+    "contract_version": "kynex.ap2.v1",
     "request_id": "req-" + args["tx_id"],
     "tx_id": args["tx_id"],
     "evaluation_unix_ts": 0,
@@ -307,7 +307,7 @@ func TestAP2ExecuteEndpointLifecycleApprovalCancelReceiptAndRestart(t *testing.T
 		"payment_id":              "pmt-1",
 		"psp_confirmation_id":     allowResp["provider_ref"],
 		"network_confirmation_id": allowResp["capture_ref"],
-		"issuer":                  "payguard-controlled-mpp.local",
+		"issuer":                  "kynex-controlled-mpp.local",
 		"issued_at_unix_ts":       nowUnix,
 		"receipt_jwt":             m1.ReceiptJWT,
 		"receipt_signed":          true,

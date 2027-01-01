@@ -1,8 +1,8 @@
 <#
 .SYNOPSIS
-    Starts or stops PAYGUARD (PostgreSQL, Go gateway, React frontend) together
+    Starts or stops KYNEX (PostgreSQL, Go gateway, React frontend) together
     with the official Google AP2 sample services (human-present or
-    human-not-present) in integrated mode with PAYGUARD_ENABLED=true.
+    human-not-present) in integrated mode with KYNEX_ENABLED=true.
 
 .DESCRIPTION
     - Preserves existing PostgreSQL data on port 5433 (never resets volumes).
@@ -13,7 +13,7 @@
     - Cleans up partially started processes automatically if startup fails.
     - Strict -DryRun validates config and prints the execution plan without
       creating directories/files, running Docker, or launching/stopping processes.
-    - Port allocation (zero collisions with PAYGUARD 5433/8080/5173):
+    - Port allocation (zero collisions with KYNEX 5433/8080/5173):
         * HP  mode: Shopping Agent 8000 | Merchant 8001 | CP 8002 | MPP 8003
         * HNP mode: Agent 8180 | Merchant Trigger 8181 | CP Trigger 8182 |
                     MPP Trigger 8183 | Web Client 5174 (if installed)
@@ -29,15 +29,15 @@ param(
     [ValidateSet("hp", "hnp")]
     [string]$Mode = "hp",
     [string]$Ap2Root = "C:\dev\AP2",
-    [string]$MissionId = $env:PAYGUARD_MISSION_ID,
+    [string]$MissionId = $env:KYNEX_MISSION_ID,
     [int]$MissionVersion = 1,
     [string]$AgentId = "AGT_AP2_SHOPPING",
     [string]$AgentKeyId = "ap2-ed25519-v1",
-    [string]$AdminToken = $env:PAYGUARD_ADMIN_TOKEN,
+    [string]$AdminToken = $env:KYNEX_ADMIN_TOKEN,
     [string]$GatewayUrl = "http://127.0.0.1:8080",
     [string]$FrontendUrl = "http://localhost:5173",
     [switch]$Rebuild,
-    [switch]$SkipPayguard,
+    [switch]$SkipKynex,
     [switch]$SkipAp2,
     [switch]$SkipShoppingAgent,
     [switch]$DryRun,
@@ -113,7 +113,13 @@ function Stop-OwnedEntry {
         Write-Warning "  [skip] $name (PID $targetPid start time mismatch; refusing to kill unrelated process)"
         return $false
     }
-    & taskkill.exe /PID $targetPid /T /F 2>&1 | Out-Null
+    $prevEap = $ErrorActionPreference
+    try {
+        $ErrorActionPreference = "Continue"
+        & taskkill.exe /PID $targetPid /T /F 2>&1 | Out-Null
+    } finally {
+        $ErrorActionPreference = $prevEap
+    }
     Start-Sleep -Milliseconds 200
     Write-Host "  [stopped] $name (PID $targetPid)" -ForegroundColor Green
     return $true
@@ -147,14 +153,18 @@ function Start-TrackedProcess {
     )
     $stdoutLog = Join-Path $LogsDir "$LogBase.log"
     $stderrLog = Join-Path $LogsDir "$LogBase.err.log"
-    $proc = Start-Process `
-        -FilePath $FilePath `
-        -ArgumentList $ArgumentList `
-        -WorkingDirectory $WorkingDirectory `
-        -RedirectStandardOutput $stdoutLog `
-        -RedirectStandardError $stderrLog `
-        -PassThru `
-        -NoNewWindow
+    $startParams = @{
+        FilePath               = $FilePath
+        WorkingDirectory       = $WorkingDirectory
+        RedirectStandardOutput = $stdoutLog
+        RedirectStandardError  = $stderrLog
+        PassThru               = $true
+        NoNewWindow            = $true
+    }
+    if ($ArgumentList -and $ArgumentList.Count -gt 0) {
+        $startParams.ArgumentList = $ArgumentList
+    }
+    $proc = Start-Process @startParams
     $startTicks = 0L
     try {
         $proc.Refresh()
@@ -190,12 +200,36 @@ function Test-TcpPortOpen {
     }
 }
 
+function Assert-PortsFree {
+    param([int[]]$Ports)
+    $conflicts = @()
+    foreach ($port in $Ports) {
+        if ($port -le 0) { continue }
+        if (Test-TcpPortOpen -Port $port) {
+            $owner = "unknown"
+            try {
+                $conn = Get-NetTCPConnection -LocalPort $port -State Listen -ErrorAction SilentlyContinue | Select-Object -First 1
+                if ($conn) {
+                    $proc = Get-Process -Id $conn.OwningProcess -ErrorAction SilentlyContinue
+                    $pName = if ($proc) { $proc.ProcessName } else { "unknown" }
+                    $owner = "PID $($conn.OwningProcess) ($pName)"
+                }
+            } catch { }
+            $conflicts += "port $port (in use by $owner)"
+        }
+    }
+    if ($conflicts.Count -gt 0) {
+        throw "Target port(s) already occupied: $($conflicts -join '; '). Stop the existing process(es) first (unrelated processes will not be killed automatically)."
+    }
+}
+
 function Wait-ServiceReady {
     param(
         [string]$Name,
         $ProcessObj,
         [int]$Port,
         [string]$HealthUrl = "",
+        [string]$RequiredSubstring = "",
         [int]$TimeoutSeconds = 30,
         [string]$ErrLog = ""
     )
@@ -208,24 +242,29 @@ function Wait-ServiceReady {
         if ($HealthUrl) {
             try {
                 $resp = Invoke-WebRequest -Uri $HealthUrl -TimeoutSec 2 -UseBasicParsing
-                if ($resp.StatusCode -ge 200 -and $resp.StatusCode -lt 500) {
-                    Write-Host "  [ready] $Name ($HealthUrl -> $($resp.StatusCode))" -ForegroundColor Green
-                    return
+                if ($resp.StatusCode -ge 200 -and $resp.StatusCode -lt 400) {
+                    if ([string]::IsNullOrEmpty($RequiredSubstring) -or $resp.Content.Contains($RequiredSubstring)) {
+                        if ($ProcessObj -and $ProcessObj.HasExited) {
+                            throw "Service '$Name' responded but exited immediately (exit code $($ProcessObj.ExitCode))."
+                        }
+                        Write-Host "  [ready] $Name ($HealthUrl -> $($resp.StatusCode))" -ForegroundColor Green
+                        return $resp.Content
+                    }
                 }
             } catch { }
         } elseif ($Port -gt 0 -and (Test-TcpPortOpen -Port $Port)) {
             Write-Host "  [ready] $Name (127.0.0.1:$Port listening)" -ForegroundColor Green
-            return
+            return ""
         }
         Start-Sleep -Milliseconds 500
     }
     $hint = if ($ErrLog -and (Test-Path $ErrLog)) { (Get-Content $ErrLog -Tail 15) -join "`n" } else { "(no stderr log)" }
-    throw "Timed out after ${TimeoutSeconds}s waiting for '$Name' on port $Port.`nStderr tail:`n$hint"
+    throw "Timed out after ${TimeoutSeconds}s waiting for '$Name' on port $Port ($HealthUrl).`nStderr tail:`n$hint"
 }
 
 # --- Handle -Stop mode immediately (never touches Docker/Postgres) ---
 if ($Stop) {
-    Write-Host "=== PAYGUARD x Google AP2 Shutdown ===" -ForegroundColor Cyan
+    Write-Host "=== KYNEX x Google AP2 Shutdown ===" -ForegroundColor Cyan
     if ($DryRun) {
         $existing = Load-OwnedProcesses
         Write-Host "[DryRun] Would stop $($existing.Count) recorded process(es) from $PidFile."
@@ -243,16 +282,26 @@ if ($Stop) {
 Import-DotEnvFile (Join-Path $RepoRoot ".env")
 Import-DotEnvFile (Join-Path $Ap2Root ".env")
 
-if ([string]::IsNullOrWhiteSpace($AdminToken)) { $AdminToken = $env:PAYGUARD_ADMIN_TOKEN }
-if ([string]::IsNullOrWhiteSpace($MissionId)) { $MissionId = $env:PAYGUARD_MISSION_ID }
+if ([string]::IsNullOrWhiteSpace($AdminToken)) { $AdminToken = $env:KYNEX_ADMIN_TOKEN }
+if ([string]::IsNullOrWhiteSpace($MissionId)) { $MissionId = $env:KYNEX_MISSION_ID }
 $EffectiveMissionId = if ($MissionId) { $MissionId } else { "MIS_AP2_$($Mode.ToUpper())" }
+$EffectivePgDb = if (-not [string]::IsNullOrWhiteSpace($env:KYNEX_PG_DB)) {
+    $env:KYNEX_PG_DB.Trim()
+} else {
+    "kynex"
+}
+$PgPort = if (-not [string]::IsNullOrWhiteSpace($env:KYNEX_PG_PORT)) { $env:KYNEX_PG_PORT.Trim() } else { "5433" }
+$HasDatabaseUrlOverride = -not [string]::IsNullOrWhiteSpace($env:KYNEX_DATABASE_URL)
+$HasMigratorUrlOverride = -not [string]::IsNullOrWhiteSpace($env:KYNEX_MIGRATOR_DATABASE_URL)
 
 $Ap2Python = Join-Path $Ap2Root ".venv\Scripts\python.exe"
 $PgPython = Join-Path $RepoRoot ".venv\Scripts\python.exe"
-$WorkerBin = Join-Path $RepoRoot "target\debug\payguard.exe"
-$GatewayBin = Join-Path $GatewayDir "payguard-gateway.exe"
+$AdkExe = Join-Path $Ap2Root ".venv\Scripts\adk.exe"
+$WorkerBin = Join-Path $RepoRoot "target\debug\kynex.exe"
+$GatewayBin = Join-Path $GatewayDir "kynex-gateway.exe"
 $AgentPrivPath = Join-Path $RuntimeDir "agent_ed25519.seed"
 $AgentPubPath = Join-Path $RuntimeDir "agent_ed25519.pub.hex"
+$UserPrivPath = Join-Path $Ap2TempDb "agent_provider_signing_key.pem"
 $UserPubPath = Join-Path $Ap2TempDb "agent_provider_signing_key.pub"
 $MerchantPrivPath = Join-Path $Ap2TempDb "merchant_signing_key.pem"
 $MerchantPubPath = Join-Path $Ap2TempDb "merchant_signing_key.pub"
@@ -268,11 +317,11 @@ $HnpWebDir = Join-Path $Ap2Root "code\samples\web-client"
 
 # --- Strict -DryRun (zero filesystem mutations, zero Docker/process changes) ---
 if ($DryRun) {
-    Write-Host "=== DRY RUN: PAYGUARD x Google AP2 Integrated Startup ($($Mode.ToUpper())) ===" -ForegroundColor Cyan
+    Write-Host "=== DRY RUN: KYNEX x Google AP2 Integrated Startup ($($Mode.ToUpper())) ===" -ForegroundColor Cyan
     Write-Host "No directories, files, Docker containers, or processes will be created or modified."
     Write-Host ""
     Write-Host "Paths:"
-    Write-Host "  PAYGUARD root : $RepoRoot"
+    Write-Host "  KYNEX root : $RepoRoot"
     Write-Host "  AP2 root      : $Ap2Root (exists=$(Test-Path $Ap2Root))"
     Write-Host "  AP2 python    : $Ap2Python (exists=$(Test-Path $Ap2Python))"
     Write-Host "  Worker bin    : $WorkerBin (exists=$(Test-Path $WorkerBin))"
@@ -281,20 +330,22 @@ if ($DryRun) {
     Write-Host ""
     Write-Host "Configuration requirements (values redacted):"
     $adminState = if ([string]::IsNullOrWhiteSpace($AdminToken)) { "MISSING (required for real launch)" } else { "SET" }
-    $migState = if ([string]::IsNullOrWhiteSpace($env:PAYGUARD_MIGRATOR_DATABASE_URL)) { "UNSET (migration check skipped)" } else { "SET" }
-    $googleState = if (-not [string]::IsNullOrWhiteSpace($env:GOOGLE_API_KEY) -or $env:GOOGLE_GENAI_USE_VERTEXAI -eq "true") { "SET" } else { "UNSET (needed for live LLM agent chat)" }
-    Write-Host "  PAYGUARD_ADMIN_TOKEN           : $adminState"
-    Write-Host "  PAYGUARD_MIGRATOR_DATABASE_URL : $migState"
+    $dbState = if ($HasDatabaseUrlOverride) { "SET" } else { "DEFAULT (local docker-compose postgres on 127.0.0.1:$PgPort/$EffectivePgDb)" }
+    $migState = if ($HasMigratorUrlOverride) { "SET" } else { "DEFAULT (local docker-compose migrator on 127.0.0.1:$PgPort/$EffectivePgDb)" }
+    $googleState = if (-not [string]::IsNullOrWhiteSpace($env:GOOGLE_API_KEY) -or ($env:GOOGLE_GENAI_USE_VERTEXAI -eq "true")) { "SET" } else { "UNSET (required for live LLM agent chat)" }
+    Write-Host "  KYNEX_ADMIN_TOKEN           : $adminState"
+    Write-Host "  KYNEX_DATABASE_URL          : $dbState"
+    Write-Host "  KYNEX_MIGRATOR_DATABASE_URL : $migState"
     Write-Host "  GOOGLE_API_KEY / Vertex AI     : $googleState"
-    Write-Host "  PAYGUARD_MISSION_ID            : $EffectiveMissionId (version=$MissionVersion)"
-    Write-Host "  PAYGUARD_AGENT_ID              : $AgentId (key_id=$AgentKeyId)"
-    Write-Host "  PAYGUARD_ENABLED               : true"
+    Write-Host "  KYNEX_MISSION_ID            : $EffectiveMissionId (version=$MissionVersion)"
+    Write-Host "  KYNEX_AGENT_ID              : $AgentId (key_id=$AgentKeyId)"
+    Write-Host "  KYNEX_ENABLED               : true"
     Write-Host ""
     Write-Host "Planned services:"
-    if (-not $SkipPayguard) {
-        Write-Host "  - PostgreSQL          127.0.0.1:5433 (docker compose up -d --wait; preserved)"
-        Write-Host "  - PAYGUARD Go Gateway $GatewayUrl (health: $GatewayUrl/healthz)"
-        Write-Host "  - PAYGUARD Frontend   $FrontendUrl"
+    if (-not $SkipKynex) {
+        Write-Host "  - PostgreSQL          127.0.0.1:$PgPort (db=$EffectivePgDb; docker compose up -d --wait; preserved)"
+        Write-Host "  - KYNEX Go Gateway $GatewayUrl (health: $GatewayUrl/healthz; requires database_status=ok & evidence_store_status=ready)"
+        Write-Host "  - KYNEX Frontend   $FrontendUrl"
     }
     if (-not $SkipAp2) {
         if ($Mode -eq "hp") {
@@ -302,7 +353,7 @@ if ($DryRun) {
             Write-Host "  - AP2 CP Agent        127.0.0.1:8002 (python -m roles.credentials_provider_agent)"
             Write-Host "  - AP2 MPP Agent       127.0.0.1:8003 (python -m roles.merchant_payment_processor_agent)"
             if (-not $SkipShoppingAgent) {
-                Write-Host "  - AP2 Shopping Agent  127.0.0.1:8000 (adk web)"
+                Write-Host "  - AP2 Shopping Agent  127.0.0.1:8000 (adk web; health: http://127.0.0.1:8000/list-apps)"
             }
         } else {
             Write-Host "  - AP2 Merchant Trigger  127.0.0.1:$HnpMerchantTriggerPort (MERCHANT_TRIGGER_PORT=$HnpMerchantTriggerPort, FLOW=card)"
@@ -334,9 +385,35 @@ if (-not (Test-Path $Ap2Root)) {
 if (-not $SkipAp2 -and -not (Test-Path $Ap2Python)) {
     throw "AP2 venv python not found at '$Ap2Python'."
 }
-if (-not $SkipPayguard -and [string]::IsNullOrWhiteSpace($AdminToken)) {
-    throw "PAYGUARD_ADMIN_TOKEN is required to launch the Go gateway. Set it in .env or pass -AdminToken."
+if (-not $SkipKynex -and [string]::IsNullOrWhiteSpace($AdminToken)) {
+    throw "KYNEX_ADMIN_TOKEN is required to launch the Go gateway. Set it in .env or pass -AdminToken."
 }
+if (-not $SkipAp2 -and -not $SkipShoppingAgent) {
+    if ($Mode -eq "hp" -and -not (Test-Path $AdkExe)) {
+        throw "Required Google ADK executable not found at '$AdkExe'. Install AP2 sample dependencies or pass -SkipShoppingAgent."
+    }
+    if ([string]::IsNullOrWhiteSpace($env:GOOGLE_API_KEY) -and ($env:GOOGLE_GENAI_USE_VERTEXAI -ne "true")) {
+        throw "GOOGLE_API_KEY (or GOOGLE_GENAI_USE_VERTEXAI=true) is required for live Google AP2 Shopping Agent chat. Configure it in C:\dev\AP2\.env or environment, or pass -SkipShoppingAgent for headless trigger testing."
+    }
+}
+
+# Refuse to launch over occupied ports so Wait-ServiceReady never hits stale processes.
+$requiredPorts = @()
+if (-not $SkipKynex) {
+    $requiredPorts += @(8080, 5173)
+}
+if (-not $SkipAp2) {
+    if ($Mode -eq "hp") {
+        $requiredPorts += @(8001, 8002, 8003)
+        if (-not $SkipShoppingAgent) { $requiredPorts += 8000 }
+    } else {
+        $requiredPorts += @($HnpMerchantTriggerPort, $HnpCpTriggerPort, $HnpMppTriggerPort)
+        if (-not $SkipShoppingAgent) { $requiredPorts += $HnpAgentPort }
+        $hasWebPre = (Test-Path (Join-Path $HnpWebDir "package.json")) -and (Test-Path (Join-Path $HnpWebDir "node_modules"))
+        if ($hasWebPre) { $requiredPorts += $HnpWebPort }
+    }
+}
+Assert-PortsFree -Ports $requiredPorts
 
 # Refuse to overwrite an existing active manifest to avoid losing ownership of running PIDs.
 $existingOwned = Load-OwnedProcesses
@@ -348,16 +425,16 @@ if ($aliveOwned.Count -gt 0) {
 New-Item -ItemType Directory -Force -Path $RuntimeDir, $Ap2TempDb, $LogsDir | Out-Null
 $startedEntries = @()
 
-Write-Host "=== PAYGUARD x Google AP2 Integrated Startup ($($Mode.ToUpper())) ===" -ForegroundColor Cyan
-Write-Host "PAYGUARD root : $RepoRoot"
+Write-Host "=== KYNEX x Google AP2 Integrated Startup ($($Mode.ToUpper())) ===" -ForegroundColor Cyan
+Write-Host "KYNEX root : $RepoRoot"
 Write-Host "AP2 root      : $Ap2Root"
 Write-Host "Runtime dir   : $RuntimeDir"
 
 try {
-    # 1. Local Ed25519 keypair for AP2 agent authentication (never committed)
+    # 1. Local Ed25519 keypair + AP2 EC P-256 user/merchant keys (never committed)
+    $keyPy = if (Test-Path $PgPython) { $PgPython } else { $Ap2Python }
     if (-not (Test-Path $AgentPrivPath) -or -not (Test-Path $AgentPubPath)) {
         Write-Host "`n[1/5] Generating local dev Ed25519 keypair for $AgentId..." -ForegroundColor Yellow
-        $keyPy = if (Test-Path $PgPython) { $PgPython } else { $Ap2Python }
         & $keyPy -c @"
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from cryptography.hazmat.primitives.serialization import Encoding, PrivateFormat, PublicFormat, NoEncryption
@@ -371,57 +448,104 @@ Path(r'$AgentPubPath').write_text(priv.public_key().public_bytes(Encoding.Raw, P
         Write-Host "`n[1/5] Reusing existing local Ed25519 keypair for $AgentId." -ForegroundColor DarkGray
     }
 
-    # 2. PAYGUARD PostgreSQL, worker/gateway binaries, gateway & frontend
-    if (-not $SkipPayguard) {
-        Write-Host "`n[2/5] Ensuring PostgreSQL (127.0.0.1:5433) is up..." -ForegroundColor Yellow
-        Push-Location $RepoRoot
-        try {
-            docker compose up -d --wait
-            if ($LASTEXITCODE -ne 0) { throw "docker compose up failed." }
-        } finally { Pop-Location }
+    if (-not (Test-Path $MerchantPrivPath) -or -not (Test-Path $MerchantPubPath) -or -not (Test-Path $UserPrivPath) -or -not (Test-Path $UserPubPath)) {
+        Write-Host "  Ensuring local AP2 EC P-256 signing keys exist under $Ap2TempDb..." -ForegroundColor Yellow
+        & $Ap2Python -c @"
+from cryptography.hazmat.primitives.asymmetric import ec
+from cryptography.hazmat.primitives.serialization import Encoding, PrivateFormat, PublicFormat, NoEncryption, load_pem_private_key
+from pathlib import Path
 
-        if (-not [string]::IsNullOrWhiteSpace($env:PAYGUARD_MIGRATOR_DATABASE_URL)) {
-            & (Join-Path $PSScriptRoot "db-migrate.ps1") -Action up
-            if ($LASTEXITCODE -ne 0) { throw "Database migration failed." }
+def ensure_ec(priv_path_s, pub_path_s):
+    priv_p = Path(priv_path_s)
+    pub_p = Path(pub_path_s)
+    if priv_p.exists():
+        priv = load_pem_private_key(priv_p.read_bytes(), password=None)
+    else:
+        priv = ec.generate_private_key(ec.SECP256R1())
+        priv_p.parent.mkdir(parents=True, exist_ok=True)
+        priv_p.write_bytes(priv.private_bytes(Encoding.PEM, PrivateFormat.PKCS8, NoEncryption()))
+    if not pub_p.exists():
+        pub_p.write_bytes(priv.public_key().public_bytes(Encoding.PEM, PublicFormat.SubjectPublicKeyInfo))
+
+ensure_ec(r'$MerchantPrivPath', r'$MerchantPubPath')
+ensure_ec(r'$UserPrivPath', r'$UserPubPath')
+"@
+        if ($LASTEXITCODE -ne 0) { throw "Failed to bootstrap AP2 EC P-256 keys." }
+    }
+
+    # 2. KYNEX PostgreSQL, worker/gateway binaries, gateway & frontend
+    if (-not $SkipKynex) {
+        if (-not ($HasDatabaseUrlOverride -and $HasMigratorUrlOverride)) {
+            Write-Host "`n[2/5] Ensuring PostgreSQL (127.0.0.1:$PgPort, db=$EffectivePgDb) is up..." -ForegroundColor Yellow
+            Push-Location $RepoRoot
+            try {
+                docker compose up -d --wait
+                if ($LASTEXITCODE -ne 0) { throw "docker compose up failed." }
+            } finally { Pop-Location }
         } else {
-            Write-Host "  (PAYGUARD_MIGRATOR_DATABASE_URL not set; skipping automatic migration check.)" -ForegroundColor DarkGray
+            Write-Host "`n[2/5] Using explicit KYNEX_DATABASE_URL / KYNEX_MIGRATOR_DATABASE_URL overrides (skipping docker compose up)." -ForegroundColor DarkGray
         }
 
-        Write-Host "`n[3/5] Ensuring PAYGUARD worker & gateway binaries are built..." -ForegroundColor Yellow
+        $PgAppUser = if (-not [string]::IsNullOrWhiteSpace($env:KYNEX_DB_APP_USER)) { $env:KYNEX_DB_APP_USER } else { "kynex_app" }
+        $PgAppPass = if (-not [string]::IsNullOrWhiteSpace($env:KYNEX_DB_APP_PASSWORD)) { $env:KYNEX_DB_APP_PASSWORD } else { "kynex_dev_app_change_me" }
+        $PgMigUser = if (-not [string]::IsNullOrWhiteSpace($env:KYNEX_PG_MIGRATOR_USER)) { $env:KYNEX_PG_MIGRATOR_USER } else { "kynex_migrator" }
+        $PgMigPass = if (-not [string]::IsNullOrWhiteSpace($env:KYNEX_PG_MIGRATOR_PASSWORD)) { $env:KYNEX_PG_MIGRATOR_PASSWORD } else { "kynex_dev_migrator_change_me" }
+
+        if ([string]::IsNullOrWhiteSpace($env:KYNEX_DATABASE_URL)) {
+            $env:KYNEX_DATABASE_URL = "postgres://${PgAppUser}:${PgAppPass}@127.0.0.1:${PgPort}/${EffectivePgDb}?sslmode=disable"
+        }
+        if ([string]::IsNullOrWhiteSpace($env:KYNEX_MIGRATOR_DATABASE_URL)) {
+            $env:KYNEX_MIGRATOR_DATABASE_URL = "postgres://${PgMigUser}:${PgMigPass}@127.0.0.1:${PgPort}/${EffectivePgDb}?sslmode=disable"
+        }
+
+        & (Join-Path $PSScriptRoot "db-migrate.ps1") -Action up
+        if ($LASTEXITCODE -ne 0) {
+            if (-not $HasMigratorUrlOverride) {
+                throw "Database migration failed. If your existing kynex_pgdata volume was initialized with custom role passwords, set KYNEX_DATABASE_URL and KYNEX_MIGRATOR_DATABASE_URL (or KYNEX_DB_APP_PASSWORD / KYNEX_PG_MIGRATOR_PASSWORD) before running this script."
+            }
+            throw "Database migration failed."
+        }
+
+        Write-Host "`n[3/5] Ensuring KYNEX worker & gateway binaries are built..." -ForegroundColor Yellow
         if ($Rebuild -or -not (Test-Path $WorkerBin)) {
             Push-Location $RepoRoot
             try {
-                cargo build --bin payguard
-                if ($LASTEXITCODE -ne 0) { throw "cargo build --bin payguard failed." }
+                cargo build --bin kynex
+                if ($LASTEXITCODE -ne 0) { throw "cargo build --bin kynex failed." }
             } finally { Pop-Location }
         }
         if ($Rebuild -or -not (Test-Path $GatewayBin)) {
             Push-Location $GatewayDir
             try {
-                go build -o payguard-gateway.exe ./cmd/payguard-gateway
-                if ($LASTEXITCODE -ne 0) { throw "go build payguard-gateway failed." }
+                go build -o kynex-gateway.exe ./cmd/kynex-gateway
+                if ($LASTEXITCODE -ne 0) { throw "go build kynex-gateway failed." }
             } finally { Pop-Location }
         }
 
-        $env:PAYGUARD_ADMIN_TOKEN = $AdminToken
-        $env:PAYGUARD_WORKSPACE_ROOT = $RepoRoot
-        $env:PAYGUARD_WORKER_BIN = $WorkerBin
-        if (Test-Path $PgPython) { $env:PAYGUARD_PYTHON_BIN = $PgPython }
+        $env:KYNEX_ADMIN_TOKEN = $AdminToken
+        $env:KYNEX_WORKSPACE_ROOT = $RepoRoot
+        $env:KYNEX_WORKER_BIN = $WorkerBin
+        if (Test-Path $PgPython) { $env:KYNEX_PYTHON_BIN = $PgPython }
 
-        $gw = Start-TrackedProcess -Name "payguard-gateway" -FilePath $GatewayBin -ArgumentList @() -WorkingDirectory $GatewayDir -Port 8080 -LogBase "payguard-gateway"
+        $gw = Start-TrackedProcess -Name "kynex-gateway" -FilePath $GatewayBin -ArgumentList @() -WorkingDirectory $GatewayDir -Port 8080 -LogBase "kynex-gateway"
         $startedEntries += $gw.Entry
         Save-OwnedProcesses -Entries $startedEntries
-        Wait-ServiceReady -Name "payguard-gateway" -ProcessObj $gw.Process -Port 8080 -HealthUrl "$GatewayUrl/healthz" -TimeoutSeconds 20 -ErrLog $gw.Entry.err_log_path
+        $healthBody = Wait-ServiceReady -Name "kynex-gateway" -ProcessObj $gw.Process -Port 8080 -HealthUrl "$GatewayUrl/healthz" -TimeoutSeconds 25 -ErrLog $gw.Entry.err_log_path
+        $healthJson = $healthBody | ConvertFrom-Json
+        if ($healthJson.database_status -ne "ok" -or $healthJson.evidence_store_status -ne "ready") {
+            throw "kynex-gateway started in degraded mode (database_status=$($healthJson.database_status), evidence_store_status=$($healthJson.evidence_store_status)). Expected ok / ready."
+        }
+        Write-Host "  [verified] PostgreSQL & VPEB evidence store ready." -ForegroundColor Green
 
-        $web = Start-TrackedProcess -Name "payguard-web" -FilePath "npm.cmd" -ArgumentList @("run", "dev", "--", "--host", "localhost", "--port", "5173") -WorkingDirectory $WebDir -Port 5173 -LogBase "payguard-web"
+        $web = Start-TrackedProcess -Name "kynex-web" -FilePath "npm.cmd" -ArgumentList @("run", "dev", "--", "--host", "localhost", "--port", "5173") -WorkingDirectory $WebDir -Port 5173 -LogBase "kynex-web"
         $startedEntries += $web.Entry
         Save-OwnedProcesses -Entries $startedEntries
-        Wait-ServiceReady -Name "payguard-web" -ProcessObj $web.Process -Port 5173 -HealthUrl "$FrontendUrl/" -TimeoutSeconds 30 -ErrLog $web.Entry.err_log_path
+        $null = Wait-ServiceReady -Name "kynex-web" -ProcessObj $web.Process -Port 5173 -HealthUrl "$FrontendUrl/" -TimeoutSeconds 30 -ErrLog $web.Entry.err_log_path
     }
 
     # 3. Idempotent agent & merchant registration (only when gateway reachable and admin token set)
-    if (-not $SkipPayguard -and -not [string]::IsNullOrWhiteSpace($AdminToken) -and (Test-Path $AgentPubPath)) {
-        Write-Host "`n[4/5] Registering $AgentId and merchant_1 in PAYGUARD (idempotent)..." -ForegroundColor Yellow
+    if (-not $SkipKynex -and -not [string]::IsNullOrWhiteSpace($AdminToken) -and (Test-Path $AgentPubPath)) {
+        Write-Host "`n[4/5] Registering $AgentId and merchant_1 in KYNEX (idempotent)..." -ForegroundColor Yellow
         $agentPubHex = (Get-Content $AgentPubPath -Raw).Trim()
         $headers = @{ Authorization = "Bearer $AdminToken"; "Content-Type" = "application/json" }
         $agentBody = @{
@@ -437,15 +561,44 @@ Path(r'$AgentPubPath').write_text(priv.public_key().public_bytes(Encoding.Raw, P
             Write-Host "  Registered agent $AgentId." -ForegroundColor Green
         } catch {
             $status = if ($_.Exception.Response) { [int]$_.Exception.Response.StatusCode } else { 0 }
-            if ($status -eq 409) { Write-Host "  Agent $AgentId already registered (409 preserved)." -ForegroundColor DarkGray }
-            else { Write-Warning "  Could not register agent ${AgentId}: $($_.Exception.Message)" }
+            if ($status -eq 409) {
+                Write-Host "  Agent $AgentId already registered (syncing key $AgentKeyId if missing)." -ForegroundColor DarkGray
+                $addKeyBody = @{
+                    key_id             = $AgentKeyId
+                    ed25519_public_key = $agentPubHex
+                } | ConvertTo-Json -Depth 3
+                try {
+                    $null = Invoke-RestMethod -Method Post -Uri "$GatewayUrl/v1/agents/$AgentId/keys" -Headers $headers -Body $addKeyBody -TimeoutSec 5
+                    Write-Host "  Synced Ed25519 key $AgentKeyId for $AgentId." -ForegroundColor Green
+                } catch {
+                    $kStatus = if ($_.Exception.Response) { [int]$_.Exception.Response.StatusCode } else { 0 }
+                    if ($kStatus -eq 409) { Write-Host "  Agent key $AgentKeyId already active (409 preserved)." -ForegroundColor DarkGray }
+                    else { throw "Failed to sync Ed25519 key $AgentKeyId for ${AgentId}: $($_.Exception.Message)" }
+                }
+            } else {
+                throw "Could not register agent ${AgentId}: $($_.Exception.Message)"
+            }
         }
         if (Test-Path $MerchantPubPath) {
-            $merchantJwkRaw = (Get-Content $MerchantPubPath -Raw).Trim()
+            $merchantJwkRaw = (& $Ap2Python -c @"
+import json
+from pathlib import Path
+from cryptography.hazmat.primitives.serialization import load_pem_public_key
+from jwcrypto.jwk import JWK
+pub = load_pem_public_key(Path(r'$MerchantPubPath').read_bytes())
+jwk = json.loads(JWK.from_pyca(pub).export_public())
+jwk = {k: v for k, v in jwk.items() if k in ('kty', 'crv', 'x', 'y', 'use', 'alg')}
+jwk['kid'] = 'merchant-key-1'
+assert jwk.get('kty') == 'EC' and jwk.get('crv') == 'P-256' and 'd' not in jwk
+print(json.dumps(jwk))
+"@).Trim()
+            if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace($merchantJwkRaw)) {
+                throw "Failed to convert $MerchantPubPath to EC P-256 public JSON JWK."
+            }
             $merchantBody = @"
 {
   "merchant_id": "merchant_1",
-  "display_name": "AP2 Demo Merchant",
+  "display_name": "Generic Merchant",
   "canonical_domain": "demo-merchant.example",
   "registered_payee_id": "merchant_1",
   "verification_status": "VERIFIED",
@@ -457,34 +610,37 @@ Path(r'$AgentPubPath').write_text(priv.public_key().public_bytes(Encoding.Raw, P
                 Write-Host "  Registered merchant_1 with AP2 EC P-256 public JWK." -ForegroundColor Green
             } catch {
                 $status = if ($_.Exception.Response) { [int]$_.Exception.Response.StatusCode } else { 0 }
-                if ($status -eq 409) { Write-Host "  Merchant merchant_1 already registered (409 preserved)." -ForegroundColor DarkGray }
-                else { Write-Warning "  Could not register merchant_1: $($_.Exception.Message)" }
+                if ($status -eq 409) {
+                    $syncBody = "{`"ap2_public_jwk`": $merchantJwkRaw}"
+                    $null = Invoke-RestMethod -Method Post -Uri "$GatewayUrl/v1/merchants/merchant_1/ap2-key" -Headers $headers -Body $syncBody -TimeoutSec 5
+                    Write-Host "  Synced AP2 EC P-256 public JWK on existing merchant_1." -ForegroundColor Green
+                } else {
+                    throw "Could not register merchant_1: $($_.Exception.Message)"
+                }
             }
-        } else {
-            Write-Host "  (Merchant public JWK not yet generated at $MerchantPubPath; start AP2 merchant once, then re-run to register merchant_1.)" -ForegroundColor DarkGray
         }
     }
 
-    # 4. Launch Google AP2 services with PAYGUARD_ENABLED=true
+    # 4. Launch Google AP2 services with KYNEX_ENABLED=true
     if (-not $SkipAp2) {
-        Write-Host "`n[5/5] Starting Google AP2 $($Mode.ToUpper()) sample services (PAYGUARD_ENABLED=true)..." -ForegroundColor Yellow
+        Write-Host "`n[5/5] Starting Google AP2 $($Mode.ToUpper()) sample services (KYNEX_ENABLED=true)..." -ForegroundColor Yellow
 
         if (-not $SkipShoppingAgent -and [string]::IsNullOrWhiteSpace($env:GOOGLE_API_KEY) -and ($env:GOOGLE_GENAI_USE_VERTEXAI -ne "true")) {
             Write-Warning "GOOGLE_API_KEY is not set (and GOOGLE_GENAI_USE_VERTEXAI!=true). Live shopping agent LLM chat requires your own key."
         }
 
-        $env:PAYGUARD_ENABLED = "true"
-        $env:PAYGUARD_PYTHON_ROOT = Join-Path $RepoRoot "python"
-        $env:PAYGUARD_GATEWAY_URL = $GatewayUrl
-        $env:PAYGUARD_FRONTEND_URL = $FrontendUrl
-        $env:PAYGUARD_AGENT_ID = $AgentId
-        $env:PAYGUARD_AGENT_KEY_ID = $AgentKeyId
-        $env:PAYGUARD_AGENT_ED25519_PRIVATE_KEY_PATH = $AgentPrivPath
-        $env:PAYGUARD_MISSION_ID = $EffectiveMissionId
-        $env:PAYGUARD_MISSION_VERSION = "$MissionVersion"
-        $env:PAYGUARD_USER_PUBLIC_JWK_PATH = $UserPubPath
-        $env:PAYGUARD_MERCHANT_PUBLIC_JWK_PATH = $MerchantPubPath
-        $env:PAYGUARD_AGENT_AP2_PUBLIC_JWK_PATH = $AgentAp2PubPath
+        $env:KYNEX_ENABLED = "true"
+        $env:KYNEX_PYTHON_ROOT = Join-Path $RepoRoot "python"
+        $env:KYNEX_GATEWAY_URL = $GatewayUrl
+        $env:KYNEX_FRONTEND_URL = $FrontendUrl
+        $env:KYNEX_AGENT_ID = $AgentId
+        $env:KYNEX_AGENT_KEY_ID = $AgentKeyId
+        $env:KYNEX_AGENT_ED25519_PRIVATE_KEY_PATH = $AgentPrivPath
+        $env:KYNEX_MISSION_ID = $EffectiveMissionId
+        $env:KYNEX_MISSION_VERSION = "$MissionVersion"
+        $env:KYNEX_USER_PUBLIC_JWK_PATH = $UserPubPath
+        $env:KYNEX_MERCHANT_PUBLIC_JWK_PATH = $MerchantPubPath
+        $env:KYNEX_AGENT_AP2_PUBLIC_JWK_PATH = $AgentAp2PubPath
         $env:TEMP_DB_DIR = $Ap2TempDb
         $env:LOGS_DIR = $LogsDir
         $env:AGENT_PROVIDER_PUBLIC_KEY_PATH = $UserPubPath
@@ -494,30 +650,25 @@ Path(r'$AgentPubPath').write_text(priv.public_key().public_bytes(Encoding.Raw, P
 
         if ($Mode -eq "hp") {
             $env:PAYMENT_METHOD = "CARD"
-            $env:PAYGUARD_SKIP_MOCK_OTP = "true"
+            $env:KYNEX_SKIP_MOCK_OTP = "true"
 
             $m = Start-TrackedProcess -Name "ap2-hp-merchant" -FilePath $Ap2Python -ArgumentList @("-m", "roles.merchant_agent") -WorkingDirectory $Ap2Root -Port 8001 -LogBase "ap2-hp-merchant"
             $startedEntries += $m.Entry; Save-OwnedProcesses -Entries $startedEntries
-            Wait-ServiceReady -Name "ap2-hp-merchant" -ProcessObj $m.Process -Port 8001 -TimeoutSeconds 30 -ErrLog $m.Entry.err_log_path
+            $null = Wait-ServiceReady -Name "ap2-hp-merchant" -ProcessObj $m.Process -Port 8001 -HealthUrl "http://127.0.0.1:8001/a2a/merchant_agent/.well-known/agent-card.json" -RequiredSubstring "merchant_agent" -TimeoutSeconds 45 -ErrLog $m.Entry.err_log_path
 
             $cp = Start-TrackedProcess -Name "ap2-hp-cp" -FilePath $Ap2Python -ArgumentList @("-m", "roles.credentials_provider_agent") -WorkingDirectory $Ap2Root -Port 8002 -LogBase "ap2-hp-cp"
             $startedEntries += $cp.Entry; Save-OwnedProcesses -Entries $startedEntries
-            Wait-ServiceReady -Name "ap2-hp-cp" -ProcessObj $cp.Process -Port 8002 -TimeoutSeconds 30 -ErrLog $cp.Entry.err_log_path
+            $null = Wait-ServiceReady -Name "ap2-hp-cp" -ProcessObj $cp.Process -Port 8002 -HealthUrl "http://127.0.0.1:8002/a2a/credentials_provider/.well-known/agent-card.json" -RequiredSubstring "credentials_provider" -TimeoutSeconds 45 -ErrLog $cp.Entry.err_log_path
 
             $mpp = Start-TrackedProcess -Name "ap2-hp-mpp" -FilePath $Ap2Python -ArgumentList @("-m", "roles.merchant_payment_processor_agent") -WorkingDirectory $Ap2Root -Port 8003 -LogBase "ap2-hp-mpp"
             $startedEntries += $mpp.Entry; Save-OwnedProcesses -Entries $startedEntries
-            Wait-ServiceReady -Name "ap2-hp-mpp" -ProcessObj $mpp.Process -Port 8003 -TimeoutSeconds 30 -ErrLog $mpp.Entry.err_log_path
+            $null = Wait-ServiceReady -Name "ap2-hp-mpp" -ProcessObj $mpp.Process -Port 8003 -HealthUrl "http://127.0.0.1:8003/a2a/merchant_payment_processor_agent/.well-known/agent-card.json" -RequiredSubstring "merchant_payment_processor_agent" -TimeoutSeconds 45 -ErrLog $mpp.Entry.err_log_path
 
             if (-not $SkipShoppingAgent) {
-                $adkExe = Join-Path $Ap2Root ".venv\Scripts\adk.exe"
-                if (Test-Path $adkExe) {
-                    $rolesDir = Join-Path $Ap2Root "code\samples\python\src\roles"
-                    $adk = Start-TrackedProcess -Name "ap2-hp-shopping-agent" -FilePath $adkExe -ArgumentList @("web", "--host", "127.0.0.1", "--port", "8000", $rolesDir) -WorkingDirectory $Ap2Root -Port 8000 -LogBase "ap2-hp-adk"
-                    $startedEntries += $adk.Entry; Save-OwnedProcesses -Entries $startedEntries
-                    Wait-ServiceReady -Name "ap2-hp-shopping-agent" -ProcessObj $adk.Process -Port 8000 -HealthUrl "http://127.0.0.1:8000/" -TimeoutSeconds 45 -ErrLog $adk.Entry.err_log_path
-                } else {
-                    Write-Warning "adk.exe not found at $adkExe; skipping Shopping Agent UI."
-                }
+                $rolesDir = Join-Path $Ap2Root "code\samples\python\src\roles"
+                $adk = Start-TrackedProcess -Name "ap2-hp-shopping-agent" -FilePath $AdkExe -ArgumentList @("web", "--host", "127.0.0.1", "--port", "8000", $rolesDir) -WorkingDirectory $Ap2Root -Port 8000 -LogBase "ap2-hp-adk"
+                $startedEntries += $adk.Entry; Save-OwnedProcesses -Entries $startedEntries
+                $null = Wait-ServiceReady -Name "ap2-hp-shopping-agent" -ProcessObj $adk.Process -Port 8000 -HealthUrl "http://127.0.0.1:8000/list-apps" -RequiredSubstring '"shopping_agent"' -TimeoutSeconds 45 -ErrLog $adk.Entry.err_log_path
             }
         } else {
             # HNP non-colliding ports and exact env vars read by upstream trigger servers.

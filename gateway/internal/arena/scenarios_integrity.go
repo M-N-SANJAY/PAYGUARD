@@ -8,9 +8,9 @@ import (
 	"net/http"
 	"time"
 
-	"github.com/payguard/gateway/internal/db"
-	"github.com/payguard/gateway/internal/tazama"
-	"github.com/payguard/gateway/internal/worker"
+	"github.com/kynex/gateway/internal/db"
+	"github.com/kynex/gateway/internal/tazama"
+	"github.com/kynex/gateway/internal/worker"
 )
 
 func integrityScenarios() []scenarioDef {

@@ -31,7 +31,7 @@ type EvidenceSigner struct {
 func ParseEvidenceSigner(spec string) (*EvidenceSigner, error) {
 	parts := strings.SplitN(strings.TrimSpace(spec), ":", 2)
 	if len(parts) != 2 || strings.TrimSpace(parts[0]) == "" || strings.TrimSpace(parts[1]) == "" {
-		return nil, errors.New("PAYGUARD_EVIDENCE_SIGNING_KEY must be <key_id>:<hex64_or_base64_32byte_seed>")
+		return nil, errors.New("KYNEX_EVIDENCE_SIGNING_KEY must be <key_id>:<hex64_or_base64_32byte_seed>")
 	}
 	keyID := strings.TrimSpace(parts[0])
 	seedRaw := strings.TrimSpace(parts[1])
@@ -209,7 +209,7 @@ type VerificationReport struct {
 	Errors             []string `json:"errors,omitempty"`
 }
 
-// VerifyBundle independently verifies a serialized payguard.vpeb.v1 JSON document.
+// VerifyBundle independently verifies a serialized kynex.vpeb.v1 JSON document.
 func VerifyBundle(raw []byte, trustedPub ed25519.PublicKey) (*VerificationReport, error) {
 	var b Bundle
 	dec := json.NewDecoder(bytes.NewReader(raw))

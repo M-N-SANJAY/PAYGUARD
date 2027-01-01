@@ -1,7 +1,7 @@
-﻿# End-to-end verification against the ACTUAL packaged release in dist/PAYGUARD/.
+﻿# End-to-end verification against the ACTUAL packaged release in dist/KYNEX/.
 # Tests:
 #   Suite A: Non-AP2 ALLOW + dispatch without Python; AP2 BLOCK without Python; graceful background stop.
-#   Suite B: Standalone temp copy of dist/PAYGUARD with packaged python/setup-python.ps1 installed:
+#   Suite B: Standalone temp copy of dist/KYNEX with packaged python/setup-python.ps1 installed:
 #            1. Valid AP2 bundle with registered merchant trust anchor -> ALLOW (ap2_verified=true)
 #            2. Substituted merchant public key in incoming bundle     -> BLOCK
 #            3. Merchant key missing from trusted registry (Flipkart)   -> BLOCK
@@ -11,8 +11,8 @@ $ErrorActionPreference = "Stop"
 $env:PATH = "$env:USERPROFILE\.cargo\bin;C:\Program Files\Go\bin;C:\Python313;C:\Python313\Scripts;$env:APPDATA\Python\Python313\Scripts;$env:PATH"
 
 $RepoRoot = Split-Path -Parent $PSScriptRoot
-$DistPkg = Join-Path $RepoRoot "dist\PAYGUARD"
-if (-not (Test-Path (Join-Path $DistPkg "payguard-gateway.exe"))) {
+$DistPkg = Join-Path $RepoRoot "dist\KYNEX"
+if (-not (Test-Path (Join-Path $DistPkg "kynex-gateway.exe"))) {
     throw "Packaged release not found at $DistPkg. Run scripts/package_release.ps1 first."
 }
 
@@ -33,7 +33,7 @@ function Invoke-Api {
 }
 
 function Assert-NoStrayProcesses {
-    $stray = Get-Process -Name payguard,payguard-gateway -ErrorAction SilentlyContinue
+    $stray = Get-Process -Name kynex,kynex-gateway -ErrorAction SilentlyContinue
     if ($stray) {
         $list = ($stray | ForEach-Object { "$($_.Name):$($_.Id)" }) -join ", "
         throw "Stray processes detected: $list"
@@ -45,10 +45,10 @@ Write-Host "`n=== Suite A: Packaged Non-AP2 & Missing Python ===" -ForegroundCol
 $PortA = 18086
 $UrlA = "http://127.0.0.1:$PortA"
 $AdminA = "pkg-test-admin-suite-a"
-$env:PAYGUARD_ADMIN_TOKEN = $AdminA
-Remove-Item Env:PAYGUARD_PYTHON_BIN -ErrorAction SilentlyContinue
+$env:KYNEX_ADMIN_TOKEN = $AdminA
+Remove-Item Env:KYNEX_PYTHON_BIN -ErrorAction SilentlyContinue
 
-powershell -ExecutionPolicy Bypass -File (Join-Path $DistPkg "scripts\start-payguard.ps1") -Background -Port $PortA
+powershell -ExecutionPolicy Bypass -File (Join-Path $DistPkg "scripts\start-kynex.ps1") -Background -Port $PortA
 if ($LASTEXITCODE -ne 0) { throw "Suite A start failed" }
 
 try {
@@ -96,9 +96,9 @@ try {
     }
     Write-Host "PASS: AP2 without Python failed closed (BLOCK, AP2_VERIFICATION_FAILED)" -ForegroundColor Green
 } finally {
-    $stopOut = powershell -ExecutionPolicy Bypass -File (Join-Path $DistPkg "scripts\stop-payguard.ps1") 2>&1 | Out-String
+    $stopOut = powershell -ExecutionPolicy Bypass -File (Join-Path $DistPkg "scripts\stop-kynex.ps1") 2>&1 | Out-String
     Write-Host $stopOut.Trim()
-    Remove-Item Env:PAYGUARD_ADMIN_TOKEN -ErrorAction SilentlyContinue
+    Remove-Item Env:KYNEX_ADMIN_TOKEN -ErrorAction SilentlyContinue
     if ($stopOut -notmatch "shut down gracefully") {
         throw "Suite A expected graceful background shutdown, got: $stopOut"
     }
@@ -106,9 +106,9 @@ try {
 Assert-NoStrayProcesses
 Write-Host "PASS: Suite A graceful background shutdown verified (zero stray processes)" -ForegroundColor Green
 
-# ── Suite B: Standalone copy of dist/PAYGUARD with packaged Python AP2 runtime ──
+# ── Suite B: Standalone copy of dist/KYNEX with packaged Python AP2 runtime ──
 Write-Host "`n=== Suite B: Packaged AP2 Valid / Substituted Key / Missing Trust Anchor ===" -ForegroundColor Cyan
-$TempPkg = Join-Path $env:TEMP ("payguard-pkg-ap2-test-" + [guid]::NewGuid().ToString("N").Substring(0, 8))
+$TempPkg = Join-Path $env:TEMP ("kynex-pkg-ap2-test-" + [guid]::NewGuid().ToString("N").Substring(0, 8))
 Copy-Item -Recurse -Path $DistPkg -Destination $TempPkg
 $PortB = 18087
 $UrlB = "http://127.0.0.1:$PortB"
@@ -126,7 +126,7 @@ try {
 import json, time
 from ap2.sdk.utils import compute_sha256_b64url
 from ap2.sdk.generated.types.merchant import Merchant
-from payguard_ap2.fixtures import (
+from kynex_ap2.fixtures import (
     build_autonomous_ap2_bundle,
     default_concert_ticket_line_item,
     default_synthetic_keys,
@@ -194,9 +194,9 @@ print(json.dumps(out))
     if ($LASTEXITCODE -ne 0) { throw "Failed to mint packaged AP2 test bundles" }
     $bundles = $genRaw | ConvertFrom-Json
 
-    $env:PAYGUARD_ADMIN_TOKEN = $AdminB
-    Remove-Item Env:PAYGUARD_PYTHON_BIN -ErrorAction SilentlyContinue
-    powershell -ExecutionPolicy Bypass -File (Join-Path $TempPkg "scripts\start-payguard.ps1") -Background -Port $PortB -RequireAp2
+    $env:KYNEX_ADMIN_TOKEN = $AdminB
+    Remove-Item Env:KYNEX_PYTHON_BIN -ErrorAction SilentlyContinue
+    powershell -ExecutionPolicy Bypass -File (Join-Path $TempPkg "scripts\start-kynex.ps1") -Background -Port $PortB -RequireAp2
     if ($LASTEXITCODE -ne 0) { throw "Suite B start failed" }
 
     try {
@@ -260,9 +260,9 @@ print(json.dumps(out))
         }
         Write-Host "PASS: Suite B Case 3 — Missing merchant trust anchor (Flipkart) -> BLOCK (AP2_VERIFICATION_FAILED)" -ForegroundColor Green
     } finally {
-        $stopOutB = powershell -ExecutionPolicy Bypass -File (Join-Path $TempPkg "scripts\stop-payguard.ps1") 2>&1 | Out-String
+        $stopOutB = powershell -ExecutionPolicy Bypass -File (Join-Path $TempPkg "scripts\stop-kynex.ps1") 2>&1 | Out-String
         Write-Host $stopOutB.Trim()
-        Remove-Item Env:PAYGUARD_ADMIN_TOKEN -ErrorAction SilentlyContinue
+        Remove-Item Env:KYNEX_ADMIN_TOKEN -ErrorAction SilentlyContinue
         if ($stopOutB -notmatch "shut down gracefully") {
             throw "Suite B expected graceful background shutdown, got: $stopOutB"
         }
@@ -277,11 +277,11 @@ print(json.dumps(out))
 # ── Suite C: Direct packaged binary graceful shutdown verification ──
 Write-Host "`n=== Suite C: Packaged Foreground Graceful Shutdown ===" -ForegroundColor Cyan
 $PortC = 18088
-$StderrFile = Join-Path $env:TEMP ("payguard-fg-stderr-" + [guid]::NewGuid().ToString("N").Substring(0, 8) + ".log")
-$env:PAYGUARD_ADMIN_TOKEN = "pkg-test-admin-suite-c"
-$env:PAYGUARD_WORKSPACE_ROOT = $DistPkg
-Remove-Item Env:PAYGUARD_PYTHON_BIN -ErrorAction SilentlyContinue
-$fgProc = Start-Process -FilePath (Join-Path $DistPkg "payguard-gateway.exe") -ArgumentList @("--listen", "127.0.0.1:$PortC") -RedirectStandardError $StderrFile -PassThru -NoNewWindow
+$StderrFile = Join-Path $env:TEMP ("kynex-fg-stderr-" + [guid]::NewGuid().ToString("N").Substring(0, 8) + ".log")
+$env:KYNEX_ADMIN_TOKEN = "pkg-test-admin-suite-c"
+$env:KYNEX_WORKSPACE_ROOT = $DistPkg
+Remove-Item Env:KYNEX_PYTHON_BIN -ErrorAction SilentlyContinue
+$fgProc = Start-Process -FilePath (Join-Path $DistPkg "kynex-gateway.exe") -ArgumentList @("--listen", "127.0.0.1:$PortC") -RedirectStandardError $StderrFile -PassThru -NoNewWindow
 $null = $fgProc.Handle # Preserve process handle in PS 5.1 so ExitCode is populated after exit.
 try {
     $ready = $false
@@ -294,7 +294,7 @@ try {
     }
     if (-not $ready) { throw "Suite C gateway did not become healthy" }
 
-    $evt = [System.Threading.EventWaitHandle]::OpenExisting("Local\PAYGUARD_SHUTDOWN_$($fgProc.Id)")
+    $evt = [System.Threading.EventWaitHandle]::OpenExisting("Local\KYNEX_SHUTDOWN_$($fgProc.Id)")
     try { [void]$evt.Set() } finally { $evt.Dispose() }
 
     if (-not $fgProc.WaitForExit(8000)) {
@@ -308,12 +308,12 @@ try {
     if ($logs -notmatch "loaded 1 trusted merchant public key") {
         throw "Suite C worker did not log loading trusted_merchants.json: $logs"
     }
-    if ($logs -notmatch "payguard-worker: exiting") {
+    if ($logs -notmatch "kynex-worker: exiting") {
         throw "Suite C worker did not exit cleanly via stdin EOF: $logs"
     }
     Write-Host "PASS: Suite C — ExitCode=0, trusted_merchants.json loaded, Rust worker exited cleanly via EOF" -ForegroundColor Green
 } finally {
-    Remove-Item Env:PAYGUARD_ADMIN_TOKEN,Env:PAYGUARD_WORKSPACE_ROOT -ErrorAction SilentlyContinue
+    Remove-Item Env:KYNEX_ADMIN_TOKEN,Env:KYNEX_WORKSPACE_ROOT -ErrorAction SilentlyContinue
     if (Test-Path $StderrFile) { Remove-Item -Force $StderrFile -ErrorAction SilentlyContinue }
     if ($null -ne $fgProc -and -not $fgProc.HasExited) {
         Stop-Process -Id $fgProc.Id -Force -ErrorAction SilentlyContinue
@@ -325,12 +325,12 @@ Assert-NoStrayProcesses
 Write-Host "`n=== Suite D: Runtime Lifecycle Safety & Stale/PID-Reuse Regression Suite ===" -ForegroundColor Cyan
 $PortD = 18089
 $UrlD = "http://127.0.0.1:$PortD"
-$PidFileD = Join-Path $DistPkg "run\payguard-gateway.pid"
-$StartScriptD = Join-Path $DistPkg "scripts\start-payguard.ps1"
-$StopScriptD = Join-Path $DistPkg "scripts\stop-payguard.ps1"
-$WorkerBinD = Join-Path $DistPkg "payguard.exe"
-$env:PAYGUARD_ADMIN_TOKEN = "pkg-test-admin-suite-d"
-Remove-Item Env:PAYGUARD_PYTHON_BIN -ErrorAction SilentlyContinue
+$PidFileD = Join-Path $DistPkg "run\kynex-gateway.pid"
+$StartScriptD = Join-Path $DistPkg "scripts\start-kynex.ps1"
+$StopScriptD = Join-Path $DistPkg "scripts\stop-kynex.ps1"
+$WorkerBinD = Join-Path $DistPkg "kynex.exe"
+$env:KYNEX_ADMIN_TOKEN = "pkg-test-admin-suite-d"
+Remove-Item Env:KYNEX_PYTHON_BIN -ErrorAction SilentlyContinue
 
 function Invoke-ScriptCapture {
     param([string]$ScriptPath, [string[]]$ScriptArgs = @())
@@ -362,7 +362,7 @@ try {
 
         $d1 = Invoke-ScriptCapture -ScriptPath $StartScriptD -ScriptArgs @("-Background", "-Port", "$PortD")
         if ($d1.ExitCode -eq 0) {
-            throw "Suite D1 expected start-payguard.ps1 to fail when unrelated process occupies port $PortD"
+            throw "Suite D1 expected start-kynex.ps1 to fail when unrelated process occupies port $PortD"
         }
         if ($null -eq (Get-Process -Id $dummyListener.Id -ErrorAction SilentlyContinue)) {
             throw "Suite D1 FATAL: unrelated port occupant PID $($dummyListener.Id) was terminated! out=$($d1.Output)"
@@ -375,7 +375,7 @@ try {
         }
     }
 
-    # D2: PID reuse / unrelated PID must never be killed by stop-payguard.ps1.
+    # D2: PID reuse / unrelated PID must never be killed by stop-kynex.ps1.
     $sleeper = Start-Process -FilePath "powershell.exe" -ArgumentList @("-NoProfile", "-Command", "Start-Sleep -Seconds 60") -PassThru -WindowStyle Hidden
     try {
         New-Item -ItemType Directory -Force -Path (Split-Path -Parent $PidFileD) | Out-Null
@@ -394,7 +394,7 @@ try {
 
         $d2b = Invoke-ScriptCapture -ScriptPath $StopScriptD -ScriptArgs @("-GatewayPid", "$($sleeper.Id)")
         if ($d2b.ExitCode -eq 0) {
-            throw "Suite D2b expected stop-payguard.ps1 -GatewayPid to refuse unrelated process PID $($sleeper.Id)"
+            throw "Suite D2b expected stop-kynex.ps1 -GatewayPid to refuse unrelated process PID $($sleeper.Id)"
         }
         if ($null -eq (Get-Process -Id $sleeper.Id -ErrorAction SilentlyContinue)) {
             throw "Suite D2b FATAL: unrelated PID $($sleeper.Id) passed to -GatewayPid was terminated! out=$($d2b.Output)"
@@ -421,7 +421,7 @@ try {
 
     $d3Dup = Invoke-ScriptCapture -ScriptPath $StartScriptD -ScriptArgs @("-Background", "-Port", "$PortD")
     if ($d3Dup.ExitCode -eq 0) {
-        throw "Suite D3 expected duplicate start-payguard.ps1 to fail while healthy instance is running"
+        throw "Suite D3 expected duplicate start-kynex.ps1 to fail while healthy instance is running"
     }
     if (-not (Test-Path $PidFileD)) {
         throw "Suite D3 duplicate start deleted existing PID file! out=$($d3Dup.Output)"
@@ -473,12 +473,12 @@ try {
     }
     $stopD5 = powershell -ExecutionPolicy Bypass -File $StopScriptD 2>&1 | Out-String
     if ($LASTEXITCODE -ne 0) {
-        throw "Suite D5 stop-payguard.ps1 failed during orphan cleanup: $stopD5"
+        throw "Suite D5 stop-kynex.ps1 failed during orphan cleanup: $stopD5"
     }
     Assert-NoStrayProcesses
     Write-Host "PASS: Suite D5 - Orphaned Rust worker PID $orphanPid cleaned up safely" -ForegroundColor Green
 } finally {
-    Remove-Item Env:PAYGUARD_ADMIN_TOKEN -ErrorAction SilentlyContinue
+    Remove-Item Env:KYNEX_ADMIN_TOKEN -ErrorAction SilentlyContinue
 }
 
 Assert-NoStrayProcesses

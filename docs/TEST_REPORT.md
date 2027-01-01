@@ -1,4 +1,4 @@
-# PAYGUARD Phase 1, Phase 2 & Phase 2.1 Final Test Report
+# KYNEX Phase 1, Phase 2 & Phase 2.1 Final Test Report
 
 - **Date**: 2026-12-29
 - **Status**: **Prototype-only** local authorization foundation, interception gateway, standalone release package, and clean source archive (not production-ready, not security-certified, no real payment rails)
@@ -25,9 +25,9 @@
 | Python Formatting | `uv run ruff format --check python integration_tests` | **PASS** | Exit 0, 9 files already formatted |
 | Python Lint | `uv run ruff check python integration_tests` | **PASS** | Exit 0, all checks passed |
 | Python Unit + E2E | `uv run pytest python/tests integration_tests -v` | **PASS** | **37/37 passed in 7.91s** (AP2 unit: 21, IPC contract: 7, Rust–Python E2E: 9) |
-| CLI Security Suite | `cargo run -p payguard-cli -- test` | **PASS** | Exit 0, **22/22 passed, 0 failed** |
-| Release Packaging | `.\scripts\package_release.ps1` | **PASS** | Exit 0; `dist/PAYGUARD` (`8.70 MB`), ZIP (`3.59 MB`), incl. `config/trusted_merchants.json` SHA-256 in `manifest.json`, zero private keys, zero forbidden artifacts |
-| Source Packaging | `.\scripts\package_source.ps1` | **PASS** | Exit 0; `dist/PAYGUARD-source.zip` (`0.25 MB` compressed / `0.77 MB` extracted), zero `target/`, `dist/`, `.git/`, `.venv/`, caches |
+| CLI Security Suite | `cargo run -p kynex-cli -- test` | **PASS** | Exit 0, **22/22 passed, 0 failed** |
+| Release Packaging | `.\scripts\package_release.ps1` | **PASS** | Exit 0; `dist/KYNEX` (`8.70 MB`), ZIP (`3.59 MB`), incl. `config/trusted_merchants.json` SHA-256 in `manifest.json`, zero private keys, zero forbidden artifacts |
+| Source Packaging | `.\scripts\package_source.ps1` | **PASS** | Exit 0; `dist/KYNEX-source.zip` (`0.25 MB` compressed / `0.77 MB` extracted), zero `target/`, `dist/`, `.git/`, `.venv/`, caches |
 | Packaged Release Suites A/B/C | `.\scripts\test_packaged_release.ps1` | **PASS** | Exit 0: non-AP2 `ALLOW`+dispatch w/o Python; AP2 w/o Python `BLOCK`; standalone `setup-python.ps1` installed 20 pkgs cleanly; valid AP2 `ALLOW (ap2_verified=true)`; substituted merchant key `BLOCK`; missing trust anchor (`MERCHANT_FLIPKART`) `BLOCK`; graceful background & foreground shutdown (`ExitCode=0`, worker EOF exit, zero stray processes) |
 
 ## Phase 2.1 Final Measurements (Windows amd64)
@@ -35,16 +35,16 @@
 | Metric | Measured Size | Category |
 |---|---|---|
 | Clean source archive extracted | `811,915` B (`0.77 MB`) | Source only (no `target/`, `dist/`, `.git/`, `.venv/`, caches) |
-| `dist/PAYGUARD-source.zip` | `257,428` B (`0.25 MB`) | Compressed clean source archive |
+| `dist/KYNEX-source.zip` | `257,428` B (`0.25 MB`) | Compressed clean source archive |
 | `.git` | `276,953` B (`0.26 MB`) | Version control history (excluded from release & source ZIP) |
 | `.pytest_cache` + `.ruff_cache` | `4,818` B (`0.00 MB`) | Dev caches (excluded from release & source ZIP) |
 | `.venv` | `60,328,675` B (`57.53 MB`) | Dev Python venv (excluded from release & source ZIP) |
 | `target/debug` | `584,992,011` B (`557.89 MB`) | Debug build cache (excluded from release & source ZIP) |
 | `target/release` | `165,414,858` B (`157.75 MB`) | Release build cache (excluded from release & source ZIP) |
-| `payguard.exe` (release, stripped) | `1,564,160` B (`1.49 MB`) | Release Rust binary (`opt-level = "s"`, thin LTO, stripped) |
-| `payguard-gateway.exe` (release, stripped) | `7,361,024` B (`7.02 MB`) | Release Go binary (`-trimpath -ldflags="-s -w"`, stdlib only) |
-| `dist/PAYGUARD` (extracted) | `9,119,573` B (`8.70 MB`) | Self-contained release deployment directory |
-| `dist/PAYGUARD-release-windows-amd64.zip` | `3,767,408` B (`3.59 MB`) | Compressed handoff archive |
+| `kynex.exe` (release, stripped) | `1,564,160` B (`1.49 MB`) | Release Rust binary (`opt-level = "s"`, thin LTO, stripped) |
+| `kynex-gateway.exe` (release, stripped) | `7,361,024` B (`7.02 MB`) | Release Go binary (`-trimpath -ldflags="-s -w"`, stdlib only) |
+| `dist/KYNEX` (extracted) | `9,119,573` B (`8.70 MB`) | Self-contained release deployment directory |
+| `dist/KYNEX-release-windows-amd64.zip` | `3,767,408` B (`3.59 MB`) | Compressed handoff archive |
 | Runtime memory (idle, no Python) | Go WS `8.76 MB` (Priv `46.10 MB`), Rust WS `3.64 MB` (Priv `0.66 MB`) | Live working set |
 | Runtime memory (post-tx, no Python) | Go WS `9.27 MB` (Priv `46.51 MB`), Rust WS `4.26 MB` (Priv `0.82 MB`) | Live working set |
 
@@ -52,12 +52,12 @@
 - `TestGracefulShutdownClosesRustWorker` — **PASS** (`1.41s`; verifies `Health().PID == client.WorkerPID()`, closes stdin, confirms worker process exits cleanly on Windows)
 - `TestWorkerCrashFailsClosedAndNeverSilentlyRestarts` — **PASS** (`0.02s`; kills worker externally, verifies 3 subsequent `Health()` calls all return `ErrWorkerUnavailable` and `WorkerPID()` never changes)
 - `TestBoundedShutdownDoesNotHang` — **PASS** (`1.19s`; child ignores stdin EOF, `Close()` with `400ms` timeout terminates child cleanly well under `3s`)
-- `TestUnexpectedGatewayForceKillTerminatesRustWorker` — **PASS** (`4.19s`; force-kills real `payguard-gateway.exe` via `TerminateProcess`, confirms Windows Job Object terminates its Rust worker PID within `3s`)
-- `TestGracefulBackgroundShutdownViaLocalEvent` — **PASS** (`3.22s`; signals `Local\PAYGUARD_SHUTDOWN_<PID>` via PowerShell `EventWaitHandle`, confirms clean `ExitCode == 0`, graceful HTTP drain log, `payguard-worker: exiting`, and worker PID gone)
+- `TestUnexpectedGatewayForceKillTerminatesRustWorker` — **PASS** (`4.19s`; force-kills real `kynex-gateway.exe` via `TerminateProcess`, confirms Windows Job Object terminates its Rust worker PID within `3s`)
+- `TestGracefulBackgroundShutdownViaLocalEvent` — **PASS** (`3.22s`; signals `Local\KYNEX_SHUTDOWN_<PID>` via PowerShell `EventWaitHandle`, confirms clean `ExitCode == 0`, graceful HTTP drain log, `kynex-worker: exiting`, and worker PID gone)
 
 **Untested OS targets**: Linux (`proc_linux.go`) and macOS (`proc_unix.go`) were cross-compiled cleanly (`exit=0`) on Windows, but **not** executed on native Linux or macOS kernels.
 
-## 22-Test Security Suite Results (`payguard test`)
+## 22-Test Security Suite Results (`kynex test`)
 
 | ID | Group | Name | Status | Actual Outcome |
 |---|---|---|---|---|
@@ -88,7 +88,7 @@
 
 ## Phase 2 Worker & Go Gateway Security Tests
 
-### Rust Persistent Worker (`crates/payguard-cli/tests/worker_tests.rs`)
+### Rust Persistent Worker (`crates/kynex-cli/tests/worker_tests.rs`)
 - `worker_rejects_malformed_and_preserves_state_and_dispatch_lifecycle` — **PASS** (malformed JSON/unknown op/extra `trusted_now`/wrong contract version rejected without crash; unregistered agent & Phase 1 hardcoded secret rejected with `AGENT_AUTHENTICATION_FAILED`; spoofed `claimed_agent_id` blocked; idempotent retry preserves permit; second tx hits `CUMULATIVE_BUDGET_EXCEEDED` + `CUMULATIVE_QUANTITY_EXCEEDED`; dispatch transitions once and blocks second dispatch; `inspect_mission` confirms reserved budget `75000` and qty `1`; identical `worker_instance_id` verified)
 
 ### Go Interception Gateway (`gateway/internal/server/server_test.go`)
@@ -111,7 +111,7 @@
 
 ## Lifecycle Hardening & Security Regression Tests
 
-### Rust (`crates/payguard-core/tests/rules_unit_tests.rs`)
+### Rust (`crates/kynex-core/tests/rules_unit_tests.rs`)
 - `regression_permit_expiry_dispatch_at_exact_expiry_blocked` — **PASS** (dispatch at `trusted_now == permit.expires_at_unix_ts` returns `Blocked(PermitExpired)`, `provider.calls_received == 0`, permit state becomes `Expired`; permit expiry is strictly exclusive: `trusted_now < permit.expires_at_unix_ts`)
 - `regression_permit_expiry_capture_at_exact_expiry_blocked_and_releases_reservation` — **PASS** (after successful dispatch before expiry, capture at `trusted_now == permit.expires_at_unix_ts` returns `Blocked(PermitExpired)`, permit state becomes `Expired`, and reservation is released: `currently_reserved_paise == 0`, `reserved_quantity == 0`)
 - `regression_permit_expiry_one_second_before_expiry_succeeds` — **PASS** (dispatch and capture both succeed at `permit.expires_at_unix_ts - 1`: `ProviderAuthorized` with `calls_received == 1`, then `Captured` with permit state `Captured`)
@@ -124,7 +124,7 @@
 - `regression_forged_timestamps_cannot_bypass_mission_or_ap2_expiry` — **PASS**
 - `regression_permit_expiry_capped_by_ap2_and_mission_validity` — **PASS**
 
-### Rust Randomized Invariants (`crates/payguard-core/tests/randomized_seq.rs`)
+### Rust Randomized Invariants (`crates/kynex-core/tests/randomized_seq.rs`)
 - `randomized_transaction_sequences_preserve_all_core_invariants` — **PASS** (500 seeded sequences, additionally asserting every newly issued permit satisfies `permit.expires_at_unix_ts > eval_now` and `eval_now < MISSION_VALID_UNTIL_TS`)
 
 ### Cross-Language E2E (`integration_tests/test_rust_python_e2e.py`)
@@ -140,9 +140,9 @@
 ## Known Limitations
 
 1. **In-memory state only** (not durable across process restarts): `consumed_ap2_payment_leaf_hashes`, `idempotency`, `permits` (including `SentToProvider`), `approvals`, `spend_ledgers`, and `velocity_windows` all reset when the process exits. `SentToProvider` prevents in-process blind resends after interruption/panic, but durable `SentToProvider` state, atomic single-use mandate consumption, and provider-status reconciliation require PostgreSQL transactions before production.
-2. **Signature verification split**: Python (`payguard_ap2`) verifies AP2 cryptographic signatures (ES256, SD-JWT chains, receipts). Rust independently re-validates returned claims, SHA-256 hashes (including `checkout_jwt` and `closed_payment_leaf_hash`), EC P-256 key fingerprints, expiry bounds against `trusted_now` (exclusive `exp`), and exact transaction bindings — Rust does **not** independently verify every AP2 signature.
+2. **Signature verification split**: Python (`kynex_ap2`) verifies AP2 cryptographic signatures (ES256, SD-JWT chains, receipts). Rust independently re-validates returned claims, SHA-256 hashes (including `checkout_jwt` and `closed_payment_leaf_hash`), EC P-256 key fingerprints, expiry bounds against `trusted_now` (exclusive `exp`), and exact transaction bindings — Rust does **not** independently verify every AP2 signature.
 3. **Local stdin/stdout IPC** is strictly for Phase 1 local testing (no mutual auth, TLS, or sandboxing).
-4. **`payguard evaluate --request-file`** currently authenticates using the synthetic `AGENT_001` fixture credential and runs against the active runtime demo `MISSION_001` window centered on trusted host UTC time.
+4. **`kynex evaluate --request-file`** currently authenticates using the synthetic `AGENT_001` fixture credential and runs against the active runtime demo `MISSION_001` window centered on trusted host UTC time.
 5. **Synthetic test keys** in `fixtures.py` and test credentials in `fixtures.rs` are for testing only.
-6. **Cosmetic CLI padding**: `TestGroup`'s `Display` implementation ignores column-width padding in `payguard test` table output.
+6. **Cosmetic CLI padding**: `TestGroup`'s `Display` implementation ignores column-width padding in `kynex test` table output.
 7. **Prototype-only**: No security certification, full AP2 conformance, or production readiness is claimed.

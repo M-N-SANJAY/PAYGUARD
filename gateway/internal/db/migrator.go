@@ -314,9 +314,9 @@ func (m *Migrator) ConfigureRolePasswords(ctx context.Context, appPw, writerPw, 
 		name string
 		pw   string
 	}{
-		{"payguard_app", appPw},
-		{"payguard_audit_writer", writerPw},
-		{"payguard_audit_verifier", verifierPw},
+		{"kynex_app", appPw},
+		{"kynex_audit_writer", writerPw},
+		{"kynex_audit_verifier", verifierPw},
 	}
 	for _, r := range roles {
 		if strings.TrimSpace(r.pw) == "" {

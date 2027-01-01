@@ -11,7 +11,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/payguard/gateway/internal/crypto"
+	"github.com/kynex/gateway/internal/crypto"
 )
 
 // VerificationReport summarizes the result of verifying the PostgreSQL audit hash chain

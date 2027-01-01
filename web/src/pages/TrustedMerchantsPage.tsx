@@ -21,7 +21,7 @@ export const TrustedMerchantsPage: React.FC = () => {
           title="No trusted merchants onboarded yet"
           description={
             mode === 'live'
-              ? 'No merchants are registered on this PAYGUARD gateway yet. Onboard verified merchants through the administrative merchant registry API.'
+              ? 'No merchants are registered on this KYNEX gateway yet. Onboard verified merchants through the administrative merchant registry API.'
               : 'No merchants match the current view.'
           }
         />

@@ -146,13 +146,13 @@ export async function requestEvidenceExport(
     throw new EvidenceExportError(
       'NETWORK_ERROR',
       0,
-      'Could not reach the PAYGUARD server to prepare the payment evidence export.',
+      'Could not reach the KYNEX server to prepare the payment evidence export.',
     );
   }
 
   if (response.status === 501) {
     let message =
-      'Durable evidence storage is not configured on this gateway. Connect PAYGUARD to PostgreSQL (PAYGUARD_DATABASE_URL) with migration 0006_vpeb_evidence applied.';
+      'Durable evidence storage is not configured on this gateway. Connect KYNEX to PostgreSQL (KYNEX_DATABASE_URL) with migration 0006_vpeb_evidence applied.';
     try {
       const parsed = (await response.json()) as { message?: string };
       if (parsed.message) message = parsed.message;
@@ -232,27 +232,27 @@ export async function requestEvidenceExport(
   }
 
   const contentType = response.headers.get('Content-Type') ?? 'application/json';
-  const formatHdr = (response.headers.get('X-Payguard-Export-Format') ?? '').toLowerCase();
+  const formatHdr = (response.headers.get('X-Kynex-Export-Format') ?? '').toLowerCase();
   const format: 'json' | 'ndjson' =
     formatHdr === 'ndjson' || contentType.includes('ndjson') ? 'ndjson' : 'json';
 
-  const countHdr = response.headers.get('X-Payguard-Record-Count');
+  const countHdr = response.headers.get('X-Kynex-Record-Count');
   let recordCount = countHdr ? Number.parseInt(countHdr, 10) : 1;
   if (!Number.isFinite(recordCount) || recordCount < 1) {
     recordCount = format === 'ndjson' ? 2 : 1;
   }
 
-  const schemaVersion = response.headers.get('X-Payguard-Evidence-Schema') ?? 'payguard.vpeb.v1';
-  let completeness = parseCompleteness(response.headers.get('X-Payguard-Completeness-Summary'));
-  const missingHdr = response.headers.get('X-Payguard-Missing-Categories') ?? '';
+  const schemaVersion = response.headers.get('X-Kynex-Evidence-Schema') ?? 'kynex.vpeb.v1';
+  let completeness = parseCompleteness(response.headers.get('X-Kynex-Completeness-Summary'));
+  const missingHdr = response.headers.get('X-Kynex-Missing-Categories') ?? '';
   let missingCategories = missingHdr
     .split(',')
     .map((s) => s.trim())
     .filter(Boolean);
-  let signingStatus = parseSigningStatus(response.headers.get('X-Payguard-Signing-Status'));
+  let signingStatus = parseSigningStatus(response.headers.get('X-Kynex-Signing-Status'));
 
   // For single JSON bundles, inspect embedded completeness & signing status if headers were omitted.
-  if (format === 'json' && (!response.headers.get('X-Payguard-Completeness-Summary') || !response.headers.get('X-Payguard-Signing-Status'))) {
+  if (format === 'json' && (!response.headers.get('X-Kynex-Completeness-Summary') || !response.headers.get('X-Kynex-Signing-Status'))) {
     try {
       const parsed = JSON.parse(await blob.text()) as {
         evidence?: {
@@ -286,8 +286,8 @@ export async function requestEvidenceExport(
   const idPart = payload.permit_id ?? payload.tx_id ?? 'RECORD';
   const fallbackName =
     format === 'json'
-      ? `PAYGUARD_EVIDENCE_${idPart}.json`
-      : `PAYGUARD_EVIDENCE_${startPart}_${endPart}.ndjson`;
+      ? `KYNEX_EVIDENCE_${idPart}.json`
+      : `KYNEX_EVIDENCE_${startPart}_${endPart}.ndjson`;
 
   return {
     blob,
@@ -301,7 +301,7 @@ export async function requestEvidenceExport(
       completeness,
       missing_categories: missingCategories,
       signing_status: signingStatus,
-      generated_at: response.headers.get('X-Payguard-Export-Timestamp') ?? undefined,
+      generated_at: response.headers.get('X-Kynex-Export-Timestamp') ?? undefined,
     },
   };
 }

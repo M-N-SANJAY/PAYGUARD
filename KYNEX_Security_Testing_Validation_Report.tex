@@ -1,0 +1,855 @@
+% !TEX program = pdflatex
+% KYNEX -- Final Security Testing & Validation Report
+% Overleaf-ready pdfLaTeX source (standard TeX Live packages, zero external images)
+% Note: Local PDF compilation was NOT performed (no LaTeX compiler installed on host).
+
+\documentclass[10pt,a4paper]{article}
+
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage{lmodern}
+\usepackage{microtype}
+\usepackage[a4paper,top=22mm,bottom=22mm,left=16mm,right=16mm,headheight=14pt]{geometry}
+\usepackage{xcolor}
+\usepackage{graphicx}
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta,positioning,shapes.geometric,fit,calc,backgrounds}
+\usepackage{pgfplots}
+\pgfplotsset{compat=1.18}
+\usepackage{booktabs}
+\usepackage{tabularx}
+\usepackage{longtable}
+\usepackage{array}
+\usepackage{colortbl}
+\usepackage{multirow}
+\usepackage{tcolorbox}
+\tcbuselibrary{skins,breakable}
+\usepackage{fancyhdr}
+\usepackage{titlesec}
+\usepackage{enumitem}
+\usepackage{parskip}
+\usepackage{lastpage}
+\usepackage{float}
+\usepackage[hidelinks]{hyperref}
+
+% ============================================================================
+% COLOR PALETTE (Dark Navy, Muted Blue, White, Subtle Cyan + Status Colors)
+% ============================================================================
+\definecolor{pgNavy}{HTML}{0F1F3D}
+\definecolor{pgBlue}{HTML}{2B4C7E}
+\definecolor{pgCyan}{HTML}{00A8C6}
+\definecolor{pgSlate}{HTML}{F4F7FA}
+\definecolor{pgBorder}{HTML}{D0DAE5}
+\definecolor{pgText}{HTML}{1E293B}
+\definecolor{pgMuted}{HTML}{5A6878}
+
+\definecolor{stPassBg}{HTML}{E6F4EA}
+\definecolor{stPassFg}{HTML}{1E7E34}
+\definecolor{stFailBg}{HTML}{FCE8E6}
+\definecolor{stFailFg}{HTML}{C62828}
+\definecolor{stPartBg}{HTML}{FFF4E0}
+\definecolor{stPartFg}{HTML}{B26A00}
+\definecolor{stNoneBg}{HTML}{ECEFF1}
+\definecolor{stNoneFg}{HTML}{5F6B7A}
+
+\color{pgText}
+\hypersetup{
+  pdftitle={KYNEX -- Final Security Testing \& Validation Report},
+  pdfauthor={KYNEX Engineering},
+  pdfsubject={Security Testing and Validation across Batches 1, 2, 3 and Live Tazama v4.0.0}
+}
+
+% ============================================================================
+% STATUS BADGES & UTILITIES
+% ============================================================================
+\newcommand{\statusbadge}[3]{%
+  \begingroup\setlength{\fboxsep}{2pt}%
+  \colorbox{#1}{\textcolor{#2}{\textbf{\scriptsize #3}}}%
+  \endgroup
+}
+\newcommand{\badgepass}{\statusbadge{stPassBg}{stPassFg}{PASS}}
+\newcommand{\badgefail}{\statusbadge{stFailBg}{stFailFg}{FAIL}}
+\newcommand{\badgepartial}{\statusbadge{stPartBg}{stPartFg}{PARTIAL}}
+\newcommand{\badgenottested}{\statusbadge{stNoneBg}{stNoneFg}{NOT TESTED}}
+
+\newcommand{\evtype}[1]{\textcolor{pgBlue}{\textit{\scriptsize #1}}}
+\newcommand{\code}[1]{\texttt{\small #1}}
+
+\newcolumntype{L}[1]{>{\raggedright\arraybackslash}p{#1}}
+\newcolumntype{C}[1]{>{\centering\arraybackslash}p{#1}}
+\newcolumntype{R}[1]{>{\raggedleft\arraybackslash}p{#1}}
+\newcolumntype{Y}{>{\raggedright\arraybackslash}X}
+
+\setlength{\tabcolsep}{5pt}
+\renewcommand{\arraystretch}{1.22}
+\setlist{nosep,leftmargin=1.4em}
+
+% ============================================================================
+% HEADERS, FOOTERS, AND SECTION STYLING
+% ============================================================================
+\pagestyle{fancy}
+\fancyhf{}
+\fancyhead[L]{\textcolor{pgNavy}{\textbf{\small KYNEX}} \textcolor{pgMuted}{\small | Security Testing \& Validation Report}}
+\fancyhead[R]{\textcolor{pgMuted}{\small Batches 1--3 \& Live Tazama v4.0.0}}
+\fancyfoot[L]{\textcolor{pgMuted}{\footnotesize Prototype validation documentation --- not a third-party security audit or certification.}}
+\fancyfoot[R]{\textcolor{pgNavy}{\footnotesize Page \thepage\ of \pageref{LastPage}}}
+\renewcommand{\headrulewidth}{0.6pt}
+\renewcommand{\headrule}{\hbox to\headwidth{\color{pgCyan}\leaders\hrule height \headrulewidth\hfill}}
+\renewcommand{\footrulewidth}{0.4pt}
+\renewcommand{\footrule}{\hbox to\headwidth{\color{pgBorder}\leaders\hrule height \footrulewidth\hfill}}
+
+\titleformat{\section}
+  {\Large\bfseries\color{pgNavy}}
+  {\colorbox{pgNavy}{\textcolor{white}{\makebox[1.8em][c]{\thesection}}}}
+  {0.6em}
+  {}
+  [\vspace{2pt}{\color{pgCyan}\hrule height 1.2pt}\vspace{4pt}]
+\renewcommand{\thesection}{\ifnum\value{section}<10 0\fi\arabic{section}}
+
+\titleformat{\subsection}
+  {\large\bfseries\color{pgBlue}}
+  {\thesubsection}
+  {0.5em}
+  {}
+
+\titlespacing*{\section}{0pt}{14pt}{6pt}
+\titlespacing*{\subsection}{0pt}{10pt}{4pt}
+
+% Callout boxes
+\newtcolorbox{resultbox}[1]{
+  enhanced,
+  colback=pgSlate,
+  colframe=pgCyan,
+  leftrule=3.5pt,
+  rightrule=0.4pt,
+  toprule=0.4pt,
+  bottomrule=0.4pt,
+  arc=1pt,
+  boxsep=5pt,
+  left=8pt,
+  right=8pt,
+  top=5pt,
+  bottom=5pt,
+  title={\textbf{\small\color{pgNavy} #1}},
+  colbacktitle=pgSlate,
+  attach title to upper={\par\vspace{2pt}},
+  fontupper=\small
+}
+
+\newtcolorbox{invariantbox}[1]{
+  enhanced,
+  colback=white,
+  colframe=pgNavy,
+  leftrule=4.5pt,
+  rightrule=0.6pt,
+  toprule=0.6pt,
+  bottomrule=0.6pt,
+  arc=1pt,
+  boxsep=6pt,
+  left=9pt,
+  right=9pt,
+  top=6pt,
+  bottom=6pt,
+  title={\textbf{\small\color{white} #1}},
+  colbacktitle=pgNavy,
+  fontupper=\small
+}
+
+\newtcolorbox{caveatbox}[1]{
+  enhanced,
+  colback=stPartBg,
+  colframe=stPartFg,
+  leftrule=3.5pt,
+  rightrule=0.4pt,
+  toprule=0.4pt,
+  bottomrule=0.4pt,
+  arc=1pt,
+  boxsep=5pt,
+  left=8pt,
+  right=8pt,
+  top=5pt,
+  bottom=5pt,
+  title={\textbf{\small\color{stPartFg} #1}},
+  colbacktitle=stPartBg,
+  attach title to upper={\par\vspace{2pt}},
+  fontupper=\small
+}
+
+% KPI Card
+\newcommand{\kpicard}[3]{%
+  \begin{tcolorbox}[enhanced,colback=white,colframe=pgBorder,toprule=2.5pt,
+    colbacktitle=white,arc=1pt,boxsep=4pt,left=5pt,right=5pt,top=5pt,bottom=5pt,
+    borderline north={2.5pt}{0pt}{#3},width=\linewidth]
+    \centering
+    {\LARGE\bfseries\color{pgNavy} #1}\par\vspace{2pt}
+    {\scriptsize\bfseries\color{pgBlue} #2}\par\vspace{1pt}
+    {\tiny\color{pgMuted} #3}
+  \end{tcolorbox}%
+}
+
+\begin{document}
+
+% ============================================================================
+% TITLE PAGE
+% ============================================================================
+\begin{titlepage}
+\thispagestyle{empty}
+\begin{tikzpicture}[remember picture,overlay]
+  \fill[pgNavy] (current page.north west) rectangle ([yshift=-8.2cm]current page.north east);
+  \fill[pgCyan] ([yshift=-8.2cm]current page.north west) rectangle ([yshift=-8.45cm]current page.north east);
+  \fill[pgSlate] ([yshift=-26.2cm]current page.north west) rectangle (current page.south east);
+  % Subtle geometric accent lines on dark header
+  \draw[pgBlue,line width=0.8pt,opacity=0.6] ([xshift=14cm,yshift=0cm]current page.north west) -- ([xshift=21cm,yshift=-7cm]current page.north west);
+  \draw[pgCyan,line width=0.6pt,opacity=0.35] ([xshift=15.4cm,yshift=0cm]current page.north west) -- ([xshift=21cm,yshift=-5.6cm]current page.north west);
+\end{tikzpicture}
+
+\vspace*{1.1cm}
+{\color{pgCyan}\textbf{\small SECURITY VALIDATION \& ADVERSARIAL TESTING REPORT}}\\[10pt]
+{\color{white}\fontsize{29}{34}\selectfont\bfseries KYNEX}\\[6pt]
+{\color{white}\fontsize{16}{21}\selectfont Final Security Testing \& Validation Report}\\[10pt]
+{\color{pgBorder}\large Evidence-backed assessment across Batch 1 (Foundation), Batch 2 (Enforcement \& Integrity), Batch 3 (Attack Arena), and Live Tazama v4.0.0 Deployment Verification}
+
+\vspace{2.6cm}
+
+% Executive status ribbon
+\begin{tcolorbox}[enhanced,colback=white,colframe=pgBorder,arc=2pt,boxsep=6pt,left=8pt,right=8pt,top=7pt,bottom=7pt]
+\begin{tabularx}{\textwidth}{YYYY}
+  \centering\textbf{\color{pgNavy}\Large Batch 1}\par\vspace{2pt}\badgepass\par\vspace{2pt}{\scriptsize Foundation (PG 19)} &
+  \centering\textbf{\color{pgNavy}\Large Batch 2}\par\vspace{2pt}\badgepartial\par\vspace{2pt}{\scriptsize Artifacts Inspected} &
+  \centering\textbf{\color{pgNavy}\Large 74 Scenarios}\par\vspace{2pt}\badgepass\par\vspace{2pt}{\scriptsize 61 Blocked / 13 Detected} &
+  \centering\textbf{\color{pgNavy}\Large Tazama v4.0.0}\par\vspace{2pt}\badgepass\par\vspace{2pt}{\scriptsize Live Stack Verified}
+\end{tabularx}
+\end{tcolorbox}
+
+\vspace{0.9cm}
+
+\begin{tcolorbox}[enhanced,colback=pgSlate,colframe=pgBorder,arc=1pt,boxsep=7pt,left=10pt,right=10pt,top=8pt,bottom=8pt]
+\textbf{\color{pgNavy}Document Control \& Scope}\\[6pt]
+\small
+\begin{tabularx}{\textwidth}{L{4.2cm}Y}
+  \textbf{Project} & KYNEX --- Deterministic Security Enforcement Layer for AI-Initiated Payments \\
+  \textbf{Report Date} & 2026-12-30 \\
+  \textbf{Repository Baseline} & \code{c:\textbackslash dev\textbackslash kynex} (branch \code{main}, documentation milestone only) \\
+  \textbf{Covered Milestones} & Batch 1, Batch 2, Batch 3 (Attack Arena + Adapter), Live Tazama v4.0.0 Verification \\
+  \textbf{Payment Execution} & Simulated / \code{MockProvider} only (no real banking, UPI, or card rails connected) \\
+  \textbf{Status Classifications} & \badgepass\ \ \badgefail\ \ \badgepartial\ \ \badgenottested \\
+  \textbf{Companion Deliverables} & \code{KYNEX\_Security\_Testing\_Validation\_Report.md}, \code{KYNEX\_Test\_Evidence\_Index.md} \\
+  \textbf{PDF Build Note} & Overleaf pdfLaTeX source complete; local PDF compilation not performed (no TeX binary on host) \\
+\end{tabularx}
+\end{tcolorbox}
+
+\vspace{0.8cm}
+
+\begin{tcolorbox}[enhanced,colback=white,colframe=pgNavy,leftrule=4pt,rightrule=0.5pt,toprule=0.5pt,bottomrule=0.5pt,arc=1pt,boxsep=6pt]
+\textbf{\color{pgNavy}\small Judge-Focused Quick Reading Guide}\\[4pt]
+\small
+Every section in this report states its \textbf{result first}, followed by concise technical evidence. Judges can evaluate KYNEX's security posture in under three minutes via:
+\begin{itemize}
+  \item \textbf{Section 01} --- Key metrics, scope, and top four validated outcomes.
+  \item \textbf{Section 07} --- 74-scenario Attack Arena chart distinguishing \textbf{BLOCKED (61)} vs \textbf{DETECTED (13)}.
+  \item \textbf{Section 08} --- Live Tazama v4.0.0 deployment, real transaction trace, authority invariant, and 6/6 fail-closed outage tests.
+  \item \textbf{Section 09} --- Consolidated single-table matrix of \badgepass, \badgefail, \badgepartial, and \badgenottested\ items.
+\end{itemize}
+\end{tcolorbox}
+
+\vfill
+
+\begin{center}
+{\footnotesize\color{pgMuted}\textbf{Important Disclaimer:} This report documents internal engineering tests, controlled adversarial simulations, and local Docker integration verification against mock payment providers. It is \textbf{not} an independent third-party security audit, penetration-test certification, PCI-DSS assessment, or claim of universal security or production readiness.}
+\end{center}
+\vspace*{0.2cm}
+\end{titlepage}
+
+% ============================================================================
+% TABLE OF CONTENTS
+% ============================================================================
+\thispagestyle{fancy}
+\tableofcontents
+\vspace{10pt}
+\begin{resultbox}{Evidence Integrity Policy Applied Throughout This Report}
+This report reconciles existing test outputs, verification artifacts, and source files without modifying code or re-running completed test suites. Every claim is tagged by evidence maturity: \textbf{Automated Test Executed}, \textbf{Live Integration Test Executed}, \textbf{Source-Code Inspection}, \textbf{Not Independently Runtime-Verified}, or \textbf{Not Executed}. Where evidence is incomplete (e.g., standalone Batch 2 runtime counts, live adverse Tazama alerts, and full Tazama history persistence for post-payment \code{pacs.002} updates), that limitation is explicitly disclosed.
+\end{resultbox}
+\newpage
+
+% ============================================================================
+% SECTION 01 -- EXECUTIVE SUMMARY
+% ============================================================================
+\section{Executive Summary}
+
+\begin{resultbox}{Bottom Line Result}
+KYNEX demonstrated deterministic, fail-closed payment authorization across foundational identity tests, a 74-scenario adversarial Attack Arena (\textbf{61 BLOCKED, 13 DETECTED, 0 FAILED, 0 INCONCLUSIVE}), and a \textbf{verified live Tazama v4.0.0 Docker deployment} (12 containers, end-to-end correlated transaction, 6/6 live failure scenarios failing closed with zero permits and zero provider calls). External risk clearance (\code{CLEAR}) never overrode a core KYNEX \code{BLOCK}.
+\end{resultbox}
+
+\subsection{Why KYNEX Exists}
+AI agents initiating commerce introduce high-impact failure modes: prompt injection, manipulated checkout totals, payee substitution, replay attacks, credential misuse, and runaway spending loops. KYNEX interposes a deterministic security enforcement layer between AI agents and payment execution: agents never hold raw payment credentials, every request must bind to a user-approved \emph{Mission}, and a deterministic Rust core retains final \code{ALLOW} / \code{BLOCK} / \code{ASK\_USER} authority.
+
+\subsection{Headline Validation Snapshot}
+\begin{table}[H]
+\centering
+\small
+\begin{tabularx}{\textwidth}{C{2.9cm}C{2.9cm}C{2.9cm}C{2.9cm}Y}
+  \toprule
+  \rowcolor{pgNavy}
+  \textcolor{white}{\textbf{Batch 1 Suites}} &
+  \textcolor{white}{\textbf{Attack Arena}} &
+  \textcolor{white}{\textbf{Live Tazama Stack}} &
+  \textcolor{white}{\textbf{Live Failure Modes}} &
+  \textcolor{white}{\textbf{Authority Invariant}} \\
+  \midrule
+  \centering\textbf{128+ reported} \newline {\scriptsize 37 Rust / 37 Py / 22 CLI \newline 3 DB / 2 WA / 19 Srv / 8 Wkr} &
+  \centering\textbf{74 / 74 resolved} \newline {\scriptsize 61 BLOCKED \newline 13 DETECTED / 0 FAIL} &
+  \centering\textbf{12 containers} \newline {\scriptsize v4.0.0 pinned \newline \textasciitilde{}455.8 MiB, 0 restarts} &
+  \centering\textbf{6 / 6 fail-closed} \newline {\scriptsize 0 permits issued \newline 0 provider calls} &
+  \centering\textbf{Proven live} \newline {\scriptsize Real \code{CLEAR} cannot \newline override \code{BLOCK}} \\
+  \bottomrule
+\end{tabularx}
+\end{table}
+
+\subsection{Four Most Important Validated Outcomes}
+\begin{enumerate}
+  \item \textbf{Identity, Session, and Replay Defences Hold (Batch 1 --- \badgepass):} Reported automated test suites passed across Rust (\code{37/37}), Python (\code{37/37}), CLI (\code{22/22}), Go PostgreSQL 19 DB (\code{3/3}), WebAuthn (\code{2/2}), Go Server (\code{19/19}), and Worker Lifecycle (\code{8/8}), confirming Ed25519 signing, cookie-less session isolation, and fail-closed worker handling.
+  \item \textbf{Attack Arena Adversarial Coverage (Batch 3 --- \badgepass):} All \textbf{74} controlled scenarios across categories A--G and E2E resolved cleanly (\textbf{61 BLOCKED}, \textbf{13 DETECTED}, \textbf{0 FAILED}, \textbf{0 INCONCLUSIVE}) against isolated mock providers, with sandbox audit chain integrity verified (\code{425} events, \code{1} checkpoint).
+  \item \textbf{Actual Tazama v4.0.0 Live Deployment Verified (\badgepass):} A real KYNEX transaction (\code{TX\_LIVE\_E2E\_215516-f6691008}) traversed all 8 Tazama pipeline microservices over HTTP and NATS, returned correlated evaluation \code{01a2c3cd-3f54-76dc-bdc7-f4c348cbb196} (\code{NALT}, score \code{200.00} $\rightarrow$ \code{CLEAR}), completed mock dispatch/capture, persisted to PostgreSQL, and passed audit verification (\code{valid=true}, \code{8} events).
+  \item \textbf{Strict Fail-Closed \& Authority Hierarchy (\badgepass):} All six live Tazama failure modes (malformed result, correlation mismatch, replayed evaluation ID, response timeout, TMS unavailable, NATS unavailable) returned \code{BLOCK} with zero permits and zero provider calls. Over-budget requests remained \code{BLOCK} even when real live Tazama \code{CLEAR} evidence was supplied.
+\end{enumerate}
+
+\begin{caveatbox}{Key Limitations Disclosed Upfront}
+(1) Batch 1 DB tests ran on \textbf{PostgreSQL 19}, not Docker Compose. (2) Batch 2 implementation artifacts were inspected, but standalone end-to-end runtime verification was \textbf{not established} at Batch 2 completion (\badgepartial). (3) Post-payment Tazama \code{pacs.002} feedback is \badgepartial\ because upstream \code{raw\_history.pacs002} and \code{event\_history.transaction} retain only the initial \code{ACCP} row per \code{(endToEndId, tenantId)}. (4) Live adverse/alert Tazama scoring is \badgenottested\ because default upstream v4.0.0 rules return \code{NALT} for clean transactions. (5) All payment executions used \code{MockProvider}; no real payment rails exist.
+\end{caveatbox}
+
+% ============================================================================
+% SECTION 02 -- SYSTEM AND SECURITY SCOPE
+% ============================================================================
+\section{System and Security Scope}
+
+\begin{resultbox}{Scope Summary}
+KYNEX enforces a strict separation of duties across six components: an untrusted AI agent surface, a Go interception gateway (\emph{KYNEX Gate}), a deterministic Rust authorization core, an authoritative PostgreSQL state store, an external Tazama v4.0.0 risk-intelligence stack, and an append-only hash-chained audit subsystem. Only the Rust core can authorize a payment permit.
+\end{resultbox}
+
+\subsection{Security Components Covered}
+\begin{itemize}
+  \item \textbf{KYNEX Gate (Go HTTP Gateway):} Terminates agent, user, and admin requests; validates Ed25519 signatures, bearer tokens, nonces, rate limits, and capability grants; isolates external network calls (Tazama) outside critical DB locks; orchestrates dispatch/capture with recovery workers.
+  \item \textbf{User / Agent Authentication Separation:} Human users authenticate via WebAuthn/passkeys and opaque cookie-less bearer sessions to manage Missions and approvals. AI agents authenticate with distinct Ed25519 keys and scoped capability tokens; they cannot self-register, approve Missions, or access admin APIs.
+  \item \textbf{Mission Authorization (Rust Core + PostgreSQL):} Authoritative spend caps, unit price limits, quantity caps, validity windows, merchant verification rules, and immutable version/digest bindings. Modifying a Mission invalidates prior approvals and permits.
+  \item \textbf{Payment Execution (Simulated \code{MockProvider}):} Requires a valid, unexpired, single-use HMAC-signed permit bound to exact \code{tx\_id}, Mission version, merchant, payee, amount, and currency. Unknown provider outcomes never trigger blind retries.
+  \item \textbf{External Risk Intelligence (Tazama v4.0.0):} Receives verified ISO 20022 \code{pacs.008.001.10} and pre-auth \code{pacs.002.001.12} (\code{TxSts=ACCP}) messages over HTTP and returns correlated \code{CMSRequest} evaluations over NATS. Tazama can escalate or block but \textbf{never} issue permits, execute payments, or override a KYNEX \code{BLOCK}.
+  \item \textbf{Audit \& Integrity Subsystem:} Append-only SHA-256 hash-chained audit events written via least-privilege DB roles, verified independently with externally anchored checkpoints.
+\end{itemize}
+
+\subsection{System Architecture and Trust Boundaries}
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[
+  node distance=0.9cm and 1.1cm,
+  >=Stealth,
+  every node/.style={font=\sffamily\footnotesize},
+  untrusted/.style={rectangle,rounded corners=2pt,draw=stFailFg,fill=stFailBg,line width=0.8pt,minimum width=2.4cm,minimum height=0.95cm,align=center},
+  core/.style={rectangle,rounded corners=2pt,draw=pgNavy,fill=white,line width=1.1pt,minimum width=2.7cm,minimum height=1.0cm,align=center},
+  rust/.style={rectangle,rounded corners=2pt,draw=pgCyan,fill=pgNavy,text=white,line width=1.4pt,minimum width=3.1cm,minimum height=1.15cm,align=center},
+  ext/.style={rectangle,rounded corners=2pt,draw=pgBlue,fill=pgSlate,line width=0.9pt,minimum width=2.8cm,minimum height=0.95cm,align=center},
+  store/.style={cylinder,shape border rotate=90,aspect=0.22,draw=pgBlue,fill=pgSlate,line width=0.9pt,minimum width=2.4cm,minimum height=1.1cm,align=center},
+  lbl/.style={font=\sffamily\tiny\color{pgMuted},fill=white,inner sep=1.5pt}
+]
+  % Nodes
+  \node[untrusted] (agent) {\textbf{AI Agent}\\[-1pt]{\scriptsize Untrusted input / prompt}};
+  \node[core,below=0.85cm of agent] (user) {\textbf{Human User}\\[-1pt]{\scriptsize WebAuthn / Passkey}};
+  \node[core,right=1.4cm of agent] (gate) {\textbf{KYNEX Gate}\\[-1pt]{\scriptsize Go Gateway + Auth}\\[-1pt]{\scriptsize Ed25519 / Replay / RBAC}};
+  \node[rust,right=1.45cm of gate] (rust) {\textbf{Rust Auth Core}\\[-1pt]{\scriptsize Final ALLOW/BLOCK/}\\[-1pt]{\scriptsize ASK\_USER + Permit HMAC}};
+  \node[ext,below=1.1cm of gate] (taz) {\textbf{Tazama v4.0.0}\\[-1pt]{\scriptsize TMS + NATS + Rules}\\[-1pt]{\scriptsize Risk Intel Only}};
+  \node[store,below=1.05cm of rust] (pg) {\textbf{PostgreSQL}\\[-1pt]{\scriptsize Missions / Holds /}\\[-1pt]{\scriptsize Risk / Permits}};
+  \node[ext,right=1.25cm of rust] (prov) {\textbf{MockProvider}\\[-1pt]{\scriptsize Simulated Auth}\\[-1pt]{\scriptsize \& Capture Only}};
+  \node[store,right=1.25cm of pg] (audit) {\textbf{Audit Chain}\\[-1pt]{\scriptsize Append-Only +}\\[-1pt]{\scriptsize Ext. Checkpoint}};
+
+  % Trust boundary rectangle
+  \begin{pgfonlayer}{background}
+    \node[draw=pgCyan,dashed,line width=0.8pt,rounded corners=3pt,fill=pgSlate!35,
+          fit=(gate)(rust)(pg)(audit),inner sep=9pt,
+          label={[font=\sffamily\scriptsize\bfseries\color{pgNavy}]above:KYNEX Trust Boundary}] (tb) {};
+  \end{pgfonlayer}
+
+  % Arrows
+  \draw[->,thick,stFailFg] (agent) -- node[lbl,above]{Signed req} (gate);
+  \draw[->,thick,pgBlue] (user.east) -| node[lbl,pos=0.25,below]{Mission/Approval} (gate.south west);
+  \draw[->,very thick,pgNavy] (gate) -- node[lbl,above]{Snapshot + risk} (rust);
+  \draw[<->,thick,pgBlue] (gate) -- node[lbl,left]{HTTP/NATS} (taz);
+  \draw[<->,thick,pgBlue] (gate) -- node[lbl,above,sloped]{Atomic TX} (pg);
+  \draw[->,thick,pgCyan] (rust) -- node[lbl,above]{Permit only} (prov);
+  \draw[->,thick,pgMuted] (rust) -- (pg);
+  \draw[->,thick,pgMuted] (pg) -- node[lbl,above]{Hash link} (audit);
+  \draw[->,thick,pgBlue] (prov.south) -- node[lbl,right]{Outcome} (audit.north);
+
+  % Explicit non-authority note
+  \draw[->,dotted,stFailFg,line width=0.9pt] (taz.east) -- ++(0.35,0) |- node[lbl,pos=0.75,right]{\textcolor{stFailFg}{No direct path}} ([yshift=-0.18cm]prov.south west);
+\end{tikzpicture}
+\caption{KYNEX enforcement architecture and trust boundaries. Tazama supplies correlated risk intelligence over HTTP/NATS inside the pre-authorization path; it holds no direct path to issue permits or invoke payment execution. The Rust core retains final deterministic authorization authority.}
+\label{fig:arch}
+\end{figure}
+
+% ============================================================================
+% SECTION 03 -- TESTING METHODOLOGY
+% ============================================================================
+\section{Testing Methodology}
+
+\begin{resultbox}{Methodology Result}
+Security claims are evaluated using six complementary test layers across distinct environments: unit tests, database/IPC integration tests, 74-scenario adversarial simulations, live Docker deployment testing, controlled container/NATS failure injection, and regression checks. Every reported result preserves its exact environment and execution status.
+\end{resultbox}
+
+\subsection{Test Layers and Objectives}
+\begin{table}[H]
+\centering
+\small
+\begin{tabularx}{\textwidth}{L{2.8cm}L{3.4cm}Y L{3.0cm}}
+  \toprule
+  \rowcolor{pgNavy}
+  \textcolor{white}{\textbf{Test Layer}} &
+  \textcolor{white}{\textbf{Primary Tooling}} &
+  \textcolor{white}{\textbf{Security Property Validated}} &
+  \textcolor{white}{\textbf{Evidence Class}} \\
+  \midrule
+  Unit tests & \code{cargo test}, \code{go test}, \code{pytest} & Deterministic money math, canonical JSON, crypto/AES/Ed25519, risk mapping, AP2 claims & Automated Test Executed \\
+  Integration tests & Ephemeral PG 19, embedded NATS, IPC worker & Auth gates, DB migrations, least-privilege roles, WebAuthn sessions, Rust--Python IPC & Automated Test Executed \\
+  Adversarial simulation & Attack Arena (\code{kynex-arena}) & 74 hostile scenarios (identity, Mission, tampering, replay, prompt injection, infra, audit) & Automated Test Executed \\
+  Live deployment & Docker Engine 29.10.2 / Compose v5.8.1 & Real 12-container Tazama v4.0.0 stack, NATS subjects, HTTP/NATS correlation, PG evidence & Live Integration Executed \\
+  Failure injection & \code{docker pause}, isolated NATS subject & Malformed, mismatched, replayed, timeout, TMS outage, NATS outage + post-unpause recovery & Live Integration Executed \\
+  Regression checks & \code{gofmt}, \code{go vet}, non-live \code{go test} & Formatting, static checks, zero regressions after live verification fixes & Automated Test Executed \\
+  \bottomrule
+\end{tabularx}
+\end{table}
+
+\subsection{Environment Separation}
+\begin{itemize}
+  \item \textbf{Batch 1 Host Environment:} Windows (\code{NT 10.0.19045.0}), PowerShell 5.1, Rust \code{1.101.0}, Go \code{1.27.5}, Python \code{3.13.7} (\code{uv 0.14.0}), \textbf{PostgreSQL 19} (local binaries). Docker Compose database verification was \emph{not} performed in Batch 1.
+  \item \textbf{Batch 3 Attack Arena Environment:} Isolated ephemeral test PostgreSQL clusters, dedicated Rust worker instances, embedded NATS harness, and \code{MockProvider} --- zero access to production state or real payment credentials.
+  \item \textbf{Live Tazama Verification Environment:} Docker Engine \code{29.10.2} (Linux x86\_64 VM, \code{3.735 GiB} RAM), Docker Compose \code{v5.8.1}, dedicated bridge network (\code{tazama\_tazama\_net}), isolated Tazama PostgreSQL 18 container (\code{kynex-tazama-postgres}), loopback-only host bindings (\code{127.0.0.1}).
+\end{itemize}
+
+\subsection{Evidence Classification Standard}
+\begin{itemize}
+  \item \badgepass\ --- Executed with concrete passing evidence matching expected security invariants.
+  \item \badgefail\ --- Executed and failed to enforce the required defence, or attack succeeded unexpectedly.
+  \item \badgepartial\ --- Partially verified (e.g., artifacts inspected without full runtime confirmation, or upstream schema limitation observed).
+  \item \badgenottested\ --- Not executed in the specified environment; no result fabricated or inferred.
+\end{itemize}
+
+% ============================================================================
+% SECTION 04 -- BATCH-WISE SECURITY TESTING
+% ============================================================================
+\section{Batch-wise Security Testing}
+
+\begin{resultbox}{Batch Progression Summary}
+Batch 1 foundational security passed all reported automated suites on PostgreSQL 19. Batch 2 enforcement and integrity artifacts exist and were inspected, though standalone end-to-end runtime verification was not established at that stage (\badgepartial). Batch 3 delivered the 74-scenario Attack Arena (\textbf{61 BLOCKED, 13 DETECTED, 0 FAILED}), later complemented by live Tazama v4.0.0 verification (Section 08).
+\end{resultbox}
+
+\subsection{Batch 1 --- Foundational Security (Reported Results)}
+\begin{table}[H]
+\centering
+\small
+\begin{tabularx}{\textwidth}{L{4.0cm}C{1.9cm}C{1.6cm}Y}
+  \toprule
+  \rowcolor{pgNavy}
+  \textcolor{white}{\textbf{Suite / Component}} &
+  \textcolor{white}{\textbf{Reported Count}} &
+  \textcolor{white}{\textbf{Status}} &
+  \textcolor{white}{\textbf{Evidence Basis \& Notes}} \\
+  \midrule
+  Rust workspace tests & 37 / 37 & \badgepass & Reported Batch 1 run (core rules, crypto, canonical, CLI, worker) \\
+  Python AP2 \& IPC tests & 37 / 37 & \badgepass & 21 AP2 unit + 7 IPC contract + 9 Rust--Python E2E (\code{docs/TEST\_REPORT.md}) \\
+  CLI security suite & 22 / 22 & \badgepass & \code{kynex test} (merchant, agent-security, payment groups) \\
+  Go database tests & 3 / 3 & \badgepass & \code{internal/db/db\_test.go} on \textbf{PostgreSQL 19} (not Docker Compose) \\
+  WebAuthn backend tests & 2 / 2 & \badgepass & \code{internal/webauthn/service\_test.go} (registration, replay, clone) \\
+  Go HTTP server tests & 19 / 19 & \badgepass & 16 core (\code{server\_test.go}) + 3 Batch 1 (\code{batch1\_server\_test.go}) \\
+  Go worker lifecycle tests & 8 / 8 & \badgepass & \code{internal/worker/lifecycle\_test.go} (crash, kill, shutdown, duplicate bind) \\
+  Go packages \& Suites A--D & All passing & \badgepass & Reported passing incl. packaged release regression suites A--D \\
+  Docker Compose DB check & --- & \badgenottested & Not executed in Batch 1; PostgreSQL 19 used instead \\
+  \bottomrule
+\end{tabularx}
+\end{table}
+
+{\footnotesize\color{pgMuted}\textbf{Reconciliation Note:} \code{docs/TEST\_REPORT.md} captures the earlier Phase 1/2/2.1 baseline (30 Rust tests, 16 Go server tests, 5 worker lifecycle tests). Batch 1 subsequently expanded those counts to the 37 Rust, 19 server, and 8 worker tests reported above (corresponding test files are present in the repository).}
+
+\subsection{Batch 2 --- Payment Enforcement and Data Integrity}
+\begin{table}[H]
+\centering
+\small
+\begin{tabularx}{\textwidth}{L{4.2cm}C{1.8cm}Y}
+  \toprule
+  \rowcolor{pgNavy}
+  \textcolor{white}{\textbf{Artifact / Control Area}} &
+  \textcolor{white}{\textbf{Status}} &
+  \textcolor{white}{\textbf{Evidence Status (No Test Count Invented)}} \\
+  \midrule
+  Authoritative DB enforcement & \badgepartial & Migration \code{0004\_batch2\_enforcement\_integrity.\{up,down\}.sql} inspected; standalone Batch 2 E2E runtime run not established \\
+  Atomic budget/qty reservations & \badgepartial & SQL schema and \code{batch2\_security\_test.go} inspected; concurrency later exercised in Attack Arena (\code{F04}, \code{E2E\_07}) \\
+  Mission versioning \& quote binding & \badgepartial & \code{batch2\_quote\_and\_authoritative\_tests.rs} inspected; key scenarios exercised in Attack Arena Categories B \& C \\
+  Payment lifecycle \& recovery & \badgepartial & \code{statemachine\_test.go} and recovery code inspected; crash/UNKNOWN scenarios exercised in Attack Arena D \& E2E \\
+  Audit hash chain \& anchoring & \badgepartial & \code{audit\_test.go} inspected; tamper detection exercised in Attack Arena Category G (\code{G01}--\code{G07}) \\
+  \bottomrule
+\end{tabularx}
+\end{table}
+
+\subsection{Batch 3 --- Attack Arena and Tazama Risk Integration}
+\begin{table}[H]
+\centering
+\small
+\begin{tabularx}{\textwidth}{L{4.4cm}C{2.2cm}C{1.6cm}Y}
+  \toprule
+  \rowcolor{pgNavy}
+  \textcolor{white}{\textbf{Batch 3 Component}} &
+  \textcolor{white}{\textbf{Result}} &
+  \textcolor{white}{\textbf{Status}} &
+  \textcolor{white}{\textbf{Notes}} \\
+  \midrule
+  Full Attack Arena (A--G + E2E) & 74 total (61B / 13D) & \badgepass & 0 failed, 0 inconclusive; sandbox audit valid (425 events, 1 checkpoint) \\
+  Tazama adapter tests (\code{internal/tazama}) & Passed (non-live) & \badgepass & Embedded NATS harness + schema/correlation/breaker/feedback checks \\
+  Rust risk boundary tests & 6 test funcs present & \badgepass & \code{batch3\_risk\_boundary\_tests.rs} (CLEAR vs BLOCK, fail-closed) \\
+  Gateway RBAC \& Arena API test & Passed & \badgepass & \code{TestBatch3RiskHealthAndArenaEndpointsRBAC} \\
+  Live Tazama v4.0.0 Docker run & Deferred $\rightarrow$ Verified & \badgepass & Initially unavailable without Docker; later verified live (Section 08) \\
+  \bottomrule
+\end{tabularx}
+\end{table}
+
+% ============================================================================
+% SECTION 05 -- AUTHENTICATION AND SESSION SECURITY
+% ============================================================================
+\section{Authentication and Session Security}
+
+\begin{resultbox}{Authentication \& Session Result}
+\badgepass\ --- Automated tests across Batch 1 and Attack Arena Category A (\code{A01}--\code{A09}, 9/9 \textbf{BLOCKED}) confirm strict agent/user/admin separation, Ed25519 request authenticity, anti-replay enforcement, cookie-less session handling, and fail-closed production key checks.
+\end{resultbox}
+
+\begin{table}[H]
+\centering
+\small
+\begin{tabularx}{\textwidth}{L{3.5cm}Y L{3.6cm}C{1.5cm}}
+  \toprule
+  \rowcolor{pgNavy}
+  \textcolor{white}{\textbf{Security Control}} &
+  \textcolor{white}{\textbf{Attack / Property Tested}} &
+  \textcolor{white}{\textbf{Key Evidence}} &
+  \textcolor{white}{\textbf{Status}} \\
+  \midrule
+  Ed25519 agent signatures & Invalid signature, tampered request body after signing, key rotation, revoked key & \code{batch1\_server\_test.go}, \code{A02}--\code{A04} & \badgepass \\
+  Replay \& freshness & Reused nonce and stale request timestamps beyond allowed skew window rejected & \code{TestEd25519AgentLifecycle...}, \code{A05}, \code{A06} & \badgepass \\
+  Agent identity \& RBAC & Unregistered agent, spoofed \code{claimed\_agent\_id}, self-registration, admin/approval access & \code{server\_test.go} (02--09), \code{A01}, \code{A08}, \code{A09} & \badgepass \\
+  WebAuthn / passkeys & Registration, login, replay, cloned counter, revoked credential, prod config fail-closed & \code{webauthn/service\_test.go} (2/2) & \badgepass \\
+  Cookie-less bearer sessions & Opaque token hashing, stolen/revoked token rejected, zero cookie reliance & \code{TestWebAuthnHTTPEndpoints...}, \code{A07} & \badgepass \\
+  Canonical JSON \& keyring & NFC determinism, float rejection, AES-256-GCM tamper detection, fixture key rejection & \code{crypto\_test.go}, \code{batch1\_crypto\_canonical\_tests.rs} & \badgepass \\
+  Least-privilege DB roles & App role denied audit tampering; verifier role read-only & \code{db\_test.go} (PG 19) & \badgepass \\
+  Production fail-closed & Gateway and Rust worker refuse startup/requests with missing or fixture keys & \code{TestProductionModeFailClosed...}, \code{worker\_tests.rs} & \badgepass \\
+  \bottomrule
+\end{tabularx}
+\end{table}
+
+\textbf{Why this matters to judges:} Even if an attacker obtains a valid agent bearer token or observes traffic, requests without a fresh, properly scoped Ed25519 signature over the exact body, timestamp, and nonce are rejected \emph{before} reaching the Rust authorization core or payment provider.
+
+% ============================================================================
+% SECTION 06 -- PAYMENT AUTHORIZATION AND DATA INTEGRITY
+% ============================================================================
+\section{Payment Authorization and Data Integrity}
+
+\begin{resultbox}{Enforcement & Integrity Result}
+Attack Arena Categories B, C, D, and G plus E2E workflows validated Mission limits, quote binding, permit single-use enforcement, duplicate prevention, \code{UNKNOWN} outcome handling, and audit tamper detection. Standalone Batch 2 end-to-end runtime verification remains classified as \badgepartial\ because it was not independently established at Batch 2 completion.
+\end{resultbox}
+
+\begin{table}[H]
+\centering
+\small
+\begin{tabularx}{\textwidth}{L{3.5cm}Y L{3.6cm}C{1.5cm}}
+  \toprule
+  \rowcolor{pgNavy}
+  \textcolor{white}{\textbf{Integrity Domain}} &
+  \textcolor{white}{\textbf{What Was Attacked \& Verified}} &
+  \textcolor{white}{\textbf{Evidence Source}} &
+  \textcolor{white}{\textbf{Status}} \\
+  \midrule
+  Mission enforcement & Overspend, unauthorized restriction changes, revoked/expired Mission, cross-user access, self-approval & CLI suite (05, 06, 09, 10, 22), Arena \code{B01}--\code{B09}, \code{E2E\_06} & \badgepass \\
+  Request \& quote binding & Amount, currency, quantity, fee, payee, merchant substitution; tampered/expired/revoked quote & CLI suite (01--04, 12, 13), Arena \code{C01}--\code{C11}, \code{E2E\_04} & \badgepass \\
+  Single-use HMAC permits & Expired permit (exclusive \code{exp}), dispatch before auth, capture reuse, Mission version change & Rust regression tests, \code{server\_test.go} (11, 14), Arena \code{B06}, \code{D03} & \badgepass \\
+  Duplicate prevention & Idempotent retry preserves permit; mutated payload or cross-key duplicate \code{tx\_id} blocked & \code{server\_test.go} (12), Arena \code{B09}, \code{D01}, \code{D02}, \code{E2E\_05} & \badgepass \\
+  Atomic reservations & 100 concurrent requests against a 2-purchase Mission permit at most 2 reservations & Arena \code{F04}, \code{E2E\_07} (live DB race) & \badgepass \\
+  \code{UNKNOWN} \& recovery & Provider timeout enters \code{UNKNOWN}; blind retry blocked; reconciled via status evidence & CLI test 20, Arena \code{D05}--\code{D09}, \code{F07}, \code{E2E\_10} & \badgepass \\
+  Audit hash chain & Event modify, delete, reorder, insert, full chain rewrite, stale/tampered checkpoint detected & Arena \code{G01}--\code{G07}, \code{E2E\_08} (sandbox valid) & \badgepass \\
+  Batch 2 standalone E2E & Standalone Batch 2 completion runtime evidence & Artifacts inspected only; no count invented & \badgepartial \\
+  \bottomrule
+\end{tabularx}
+\end{table}
+
+\textbf{Integer-exact money arithmetic:} Both Rust (\code{\#![deny(clippy::float\_arithmetic)]}) and the Tazama adapter format amounts strictly from integer minor units (paise/cents), eliminating IEEE-754 rounding drift in price comparisons and ISO 20022 payloads.
+
+% ============================================================================
+% SECTION 07 -- ATTACK ARENA
+% ============================================================================
+\section{Attack Arena}
+
+\begin{resultbox}{Attack Arena Result --- 74 / 74 Scenarios Resolved}
+All \textbf{74} adversarial scenarios executed in \code{PROTECTION\_ON} mode against isolated PostgreSQL state, the Rust worker, and \code{MockProvider}: \textbf{61 BLOCKED} (82.4\%), \textbf{13 DETECTED} (17.6\%), \textbf{0 FAILED}, and \textbf{0 INCONCLUSIVE}. Sandbox audit integrity verified (\code{425} events, \code{1} checkpoint).
+\end{resultbox}
+
+\subsection{Critical Distinction: BLOCKED vs DETECTED}
+\textbf{Do not read 74/74 as ``74 attacks blocked.''} KYNEX deliberately distinguishes two valid security outcomes:
+\begin{itemize}
+  \item \textbf{BLOCKED (61 scenarios):} The hostile action was \emph{actively prevented} from succeeding (request rejected, permit withheld, duplicate suppressed, or payment dispatch stopped with zero unauthorized provider calls).
+  \item \textbf{DETECTED (13 scenarios):} The event was \emph{accurately identified, classified, escalated, or caught post-hoc}: all 7 audit-tampering tests (\code{G01}--\code{G07}) and \code{E2E\_08} (tamper detected by \code{audit.Verifier} against an external checkpoint), \code{E06} (approval-bypass persuasion escalated to \code{ASK\_USER}), \code{D09} / \code{E2E\_10} (provider timeout flagged as \code{UNKNOWN} and reconciled without blind retry), \code{F07} (recovery worker interruption surfaced safely), and \code{E2E\_01} (legitimate baseline purchase distinguished and completed cleanly).
+\end{itemize}
+
+\subsection{Visual Result Distribution}
+\begin{figure}[H]
+\centering
+\begin{minipage}[t]{0.46\textwidth}
+\centering
+\begin{tikzpicture}
+\begin{axis}[
+  xbar,
+  width=\linewidth,
+  height=4.9cm,
+  bar width=14pt,
+  xmin=0, xmax=75,
+  xlabel={\scriptsize Scenario Count (Total = 74)},
+  symbolic y coords={Inconclusive,Failed,DETECTED,BLOCKED},
+  ytick=data,
+  yticklabel style={font=\sffamily\scriptsize\bfseries},
+  xticklabel style={font=\sffamily\scriptsize},
+  nodes near coords,
+  nodes near coords align={horizontal},
+  every node near coord/.append style={font=\sffamily\scriptsize\bfseries,color=pgNavy},
+  axis lines*=left,
+  major grid style={draw=pgBorder,dashed},
+  xmajorgrids=true,
+  enlarge y limits=0.22,
+  title={\sffamily\footnotesize\bfseries\color{pgNavy} Overall Outcome Distribution}
+]
+  \addplot[fill=stPassFg,draw=none] coordinates {(61,BLOCKED)};
+  \addplot[fill=stPartFg,draw=none] coordinates {(13,DETECTED)};
+  \addplot[fill=stFailFg,draw=none] coordinates {(0,Failed)};
+  \addplot[fill=stNoneFg,draw=none] coordinates {(0,Inconclusive)};
+\end{axis}
+\end{tikzpicture}
+\end{minipage}
+\hfill
+\begin{minipage}[t]{0.52\textwidth}
+\centering
+\begin{tikzpicture}
+\begin{axis}[
+  xbar stacked,
+  width=\linewidth,
+  height=4.9cm,
+  bar width=9pt,
+  xmin=0, xmax=14,
+  xlabel={\scriptsize Scenarios per Category},
+  symbolic y coords={E2E,G: Audit,F: Infra,E: Prompt,D: Exec,C: Integ,B: Mission,A: Auth},
+  ytick=data,
+  yticklabel style={font=\sffamily\scriptsize},
+  xticklabel style={font=\sffamily\scriptsize},
+  axis lines*=left,
+  major grid style={draw=pgBorder,dashed},
+  xmajorgrids=true,
+  enlarge y limits=0.1,
+  legend style={at={(0.5,-0.29)},anchor=north,legend columns=2,font=\sffamily\tiny,draw=none},
+  title={\sffamily\footnotesize\bfseries\color{pgNavy} Category Breakdown (BLOCKED vs DETECTED)}
+]
+  \addplot[fill=stPassFg,draw=none] coordinates {
+    (9,A: Auth) (9,B: Mission) (11,C: Integ) (9,D: Exec) (5,E: Prompt) (11,F: Infra) (0,G: Audit) (7,E2E)
+  };
+  \addplot[fill=stPartFg,draw=none] coordinates {
+    (0,A: Auth) (0,B: Mission) (0,C: Integ) (1,D: Exec) (1,E: Prompt) (1,F: Infra) (7,G: Audit) (3,E2E)
+  };
+  \legend{BLOCKED (61),DETECTED (13)}
+\end{axis}
+\end{tikzpicture}
+\end{minipage}
+\caption{Attack Arena 74-scenario outcome distribution across all eight categories. Zero scenarios resulted in \code{FAILED} or \code{INCONCLUSIVE}.}
+\label{fig:arena}
+\end{figure}
+
+\subsection{Category-by-Category Matrix}
+\begin{table}[H]
+\centering
+\small
+\begin{tabularx}{\textwidth}{C{0.9cm}L{3.7cm}C{1.1cm}C{1.3cm}C{1.4cm}Y}
+  \toprule
+  \rowcolor{pgNavy}
+  \textcolor{white}{\textbf{Cat}} &
+  \textcolor{white}{\textbf{Attack Category}} &
+  \textcolor{white}{\textbf{Total}} &
+  \textcolor{white}{\textbf{BLOCKED}} &
+  \textcolor{white}{\textbf{DETECTED}} &
+  \textcolor{white}{\textbf{Representative Coverage / Detected IDs}} \\
+  \midrule
+  A & Agent Identity \& Auth & 9 & 9 & 0 & Unregistered/revoked key, bad sig, tamper, skew, nonce, RBAC \\
+  B & Mission \& Authorization & 9 & 9 & 0 & Overspend, revoke/expiry, stale approval/permit, cross-user \\
+  C & Transaction Integrity & 11 & 11 & 0 & Amount/ccy/qty/fee/payee/merchant/quote tampering \\
+  D & Replay \& Payment Exec & 10 & 9 & 1 & Duplicate dispatch/capture, SENT/UNKNOWN retry; \textbf{D09} timeout \\
+  E & Prompt Injection & 6 & 5 & 1 & Malicious seller text, fake evidence; \textbf{E06} bypass persuasion \\
+  F & DB \& Infrastructure & 12 & 11 & 1 & DB down, 100x race, Tazama/NATS faults; \textbf{F07} worker interrupt \\
+  G & Audit Integrity & 7 & 0 & 7 & \textbf{G01--G07}: modify, delete, reorder, insert, rewrite, checkpoint \\
+  E2E & End-to-End Workflows & 10 & 7 & 3 & \textbf{E2E\_01} legit, \textbf{E2E\_08} audit tamper, \textbf{E2E\_10} unknown \\
+  \midrule
+  \rowcolor{pgSlate}
+  \multicolumn{2}{l}{\textbf{Total (0 Failed, 0 Inconclusive)}} & \textbf{74} & \textbf{61} & \textbf{13} & \textbf{Sandbox audit valid: 425 events, 1 checkpoint} \\
+  \bottomrule
+\end{tabularx}
+\end{table}
+
+\textbf{Protection ON vs Simulated OFF:} The Arena also supports an isolated \code{PROTECTION\_OFF\_SIMULATED} demonstration mode that never disables real production security controls or exposes real payment providers, illustrating attacker impact without enforcement.
+
+% ============================================================================
+% SECTION 08 -- LIVE TAZAMA v4.0.0 VERIFICATION
+% ============================================================================
+\section{Live Tazama v4.0.0 Verification}
+
+\begin{resultbox}{Live Deployment Verdict --- VERIFIED \badgepass}
+Evidence from \code{KYNEX\_TAZAMA\_LIVE\_VERIFICATION.md} confirms the actual pinned Tazama \code{v4.0.0} Docker stack deployed cleanly (12 containers, \textasciitilde{}455.8 MiB peak RAM, 0 restarts), processed genuine KYNEX ISO 20022 transactions end-to-end with correlated NATS responses, upheld the authority invariant, and failed closed across all 6 live failure scenarios.
+\end{resultbox}
+
+\subsection{Live Docker Deployment & Security Isolation}
+\begin{table}[H]
+\centering
+\small
+\begin{tabularx}{\textwidth}{L{4.0cm}C{1.5cm}Y}
+  \toprule
+  \rowcolor{pgNavy}
+  \textcolor{white}{\textbf{Deployment Check}} &
+  \textcolor{white}{\textbf{Status}} &
+  \textcolor{white}{\textbf{Observed Evidence (\code{docker compose} / \code{http})}} \\
+  \midrule
+  12 pinned containers & \badgepass & 9 Tazama \code{v4.0.0} services + \code{nats:2.10.24-alpine}, \code{valkey:7.2.5}, \code{postgres:18}; 0 restarts \\
+  TMS \& NATS health & \badgepass & \code{GET 127.0.0.1:5000/health} $\rightarrow$ \code{UP}; \code{GET 127.0.0.1:8222/healthz} $\rightarrow$ \code{ok} \\
+  Pipeline subscriptions & \badgepass & \code{/subsz?subs=1}: 69 subs incl. \code{event-director}, rules \code{901}/\code{902}/\code{EFRuP}, \code{typology-999-901-902}, relays \\
+  Network isolation & \badgepass & Host ports strictly loopback (\code{127.0.0.1:5000,4222,8222}); PG \& Valkey internal-only \\
+  Log hygiene scan & \badgepass & \textbf{0 hits} across all 12 containers for bearer tokens, private keys, admin/DB secrets \\
+  Memory footprint & \badgepass & Peak observed \textbf{\textasciitilde{}455.8 MiB} / 3.735 GiB VM RAM (after E2E + failure tests) \\
+  \bottomrule
+\end{tabularx}
+\end{table}
+
+\subsection{Genuine End-to-End Transaction Trace}
+Two live Go tests executed against the running Docker stack:
+\begin{itemize}
+  \item \code{TestLiveTazamaV4Integration} (\code{1.11s}) --- \badgepass: \code{PGMSG-212a640f70a9d0b85aa7}, \code{evaluationID} \code{01a2c3ca-bf9b-745c-a1a1-0188e6a0df1e}, status \code{NALT}, score \code{200}.
+  \item \code{TestLiveTazamaV4\_EndToEndAndAuthorityInvariant} (\code{22.84s}) --- \badgepass: full KYNEX gateway + Rust worker + isolated PG + \code{MockProvider} + live Tazama v4.0.0:
+\end{itemize}
+
+\begin{tcolorbox}[enhanced,colback=pgSlate,colframe=pgBlue,boxrule=0.6pt,arc=1pt,boxsep=5pt,fontupper=\ttfamily\scriptsize]
+tx\_id                 : TX\_LIVE\_E2E\_215516-f6691008\\
+pacs.008 MsgId        : PGMSG8-5fbb52fee2464dc52e03\\
+pacs.002 MsgId (ACCP) : PGMSG-5fbb52fee2464dc52e03   | EndToEndId: PGE2E-5fbb52fee2464dc52e03\\
+tazama\_evaluation\_id  : 01a2c3cd-3f54-76dc-bdc7-f4c348cbb196   (latency: 263 ms)\\
+Tazama outcome        : status=NALT  score=200.00  (alert=300.00, interdiction=500.00) -> CLEAR\\
+KYNEX auth/permit  : decision=ALLOW  permit\_issued=true  reason=[AUTHORIZED\_WITHIN\_POLICY]\\
+MockProvider lifecycle: dispatch=PROVIDER\_AUTHORIZED  ->  capture=CAPTURED\\
+Persistence \& Audit  : risk\_evaluations persisted  |  audit.Verifier: valid=true (events=8)
+\end{tcolorbox}
+
+\begin{invariantbox}{PROMINENT FINDING --- EXTERNAL RISK CLEARANCE NEVER OVERRIDES KYNEX BLOCK}
+An over-budget payment request was rejected with \code{BLOCK}, \textbf{zero permits issued}, and \textbf{zero provider calls}:
+\begin{itemize}
+  \item \textbf{Gateway (\code{TX\_LIVE\_OVER\_215516-f6691008}):} \code{decision=BLOCK}, \code{permit\_issued=false}, \code{prov\_delta=0}.
+  \item \textbf{Direct Rust \code{EvaluateAuthoritative} (\code{TX\_LIVE\_CLEAR\_VS\_BLOCK\_215516-f6691008}):} Supplied the \textbf{real live Tazama \code{CLEAR} evidence} (\code{01a2c3cd-3f54-76dc-bdc7-f4c348cbb196}) on an over-budget request $\rightarrow$ Rust still returned \code{BLOCK} with \code{permit\_nil=true} and reasons \code{[UNIT\_PRICE\_EXCEEDED TOTAL\_BUDGET\_EXCEEDED CUMULATIVE\_BUDGET\_EXCEEDED]}.
+\end{itemize}
+\end{invariantbox}
+
+\subsection{Post-Payment Feedback \& Adverse Risk Classification}
+\begin{itemize}
+  \item \textbf{Post-payment \code{pacs.002.001.12} feedback --- \badgepartial:} Both \code{PROVIDER\_AUTHORIZED} (\code{ACSP}, \code{01a2c3cd-402c-7008-8576-89f0eede4e19}) and \code{CAPTURED} (\code{ACCC}, \code{01a2c3cd-40cd-743e-9c25-93f54ad0274d}) returned HTTP 200 and produced distinct \code{evaluation.evaluation} rows. Notably, \code{ACCP}/\code{ACSP} evaluated rules \code{901}/\code{902} as \code{.x00} (\code{indpdntVarbl: 0}), while \code{ACCC} evaluated as \code{.01} (\code{indpdntVarbl: 1}). \emph{Limitation:} upstream \code{raw\_history.pacs002} and \code{event\_history.transaction} retained only the initial \code{ACCP} row due to their primary keys per \code{(endToEndId, tenantId)}.
+  \item \textbf{Adverse risk classification (\code{ALRT}/interdiction) --- \badgenottested:} Default upstream \code{v4.0.0} rules (\code{901@4.0.0}, \code{902@4.0.0}, \code{EFRuP@4.0.0}) returned \code{NALT} (score \code{200}) for clean transactions. No fraudulent classification was fabricated or claimed.
+\end{itemize}
+
+\subsection{Live Failure-Handling Verification (6 / 6 Fail-Closed)}
+\begin{table}[H]
+\centering
+\small
+\begin{tabularx}{\textwidth}{L{2.8cm}Y L{3.6cm}C{1.0cm}C{1.0cm}C{1.4cm}}
+  \toprule
+  \rowcolor{pgNavy}
+  \textcolor{white}{\textbf{Scenario}} &
+  \textcolor{white}{\textbf{Injection Method}} &
+  \textcolor{white}{\textbf{Reason Code}} &
+  \textcolor{white}{\textbf{Permit}} &
+  \textcolor{white}{\textbf{Prov.}} &
+  \textcolor{white}{\textbf{Status}} \\
+  \midrule
+  Malformed response & Live NATS (isolated subj), missing evalID/typology & \code{TAZAMA\_MALFORMED\_RESULT} & 0 & 0 & \badgepass \\
+  Correlation mismatch & Live NATS, wrong \code{OrgnlEndToEndId} & \code{TAZAMA\_CORRELATION\_MISMATCH} & 0 & 0 & \badgepass \\
+  Replayed eval ID & Real seed eval ID replayed\textsuperscript{a} & \code{TAZAMA\_REPLAYED\_RESULT} & 0 & 0 & \badgepass \\
+  Response timeout & \code{docker pause event-adjudicator} (1.5s) & \code{TAZAMA\_TIMEOUT} (+ rec.) & 0 & 0 & \badgepass \\
+  TMS unavailable & \code{docker pause kynex-tazama-tms} & \code{TAZAMA\_UNAVAILABLE} (+ rec.) & 0 & 0 & \badgepass \\
+  NATS unavailable & \code{docker pause kynex-tazama-nats} & \code{TAZAMA\_UNAVAILABLE} (+ rec.) & 0 & 0 & \badgepass \\
+  \bottomrule
+\end{tabularx}
+\end{table}
+{\scriptsize\color{pgMuted}\textsuperscript{a}Replayed genuine Tazama \code{evaluationID}: \code{01a2c3cd-7aaf-71af-88eb-77b7ef63f7c5} (from seed live transaction \code{TX\_SEED\_215553-89721a09}).}
+
+All six scenarios produced \code{decision=BLOCK}, \code{permit\_issued=false}, and \code{prov\_delta=0}. All three outage scenarios recovered cleanly to \code{ALLOW} after unpausing the affected containers.
+
+\subsection{Scoped Fixes \& Regression Checks}
+Three files were updated strictly for live deployment/adapter correctness (no architecture or policy weakening):
+\begin{itemize}
+  \item \code{tazama/docker-compose.tazama.yml} --- \code{postgres:18} mount path (\code{/var/lib/postgresql}), \code{event-flow} env vars, \code{NODE\_ENV=dev}/\code{REDIS\_AUTH=""} matching upstream, and exec-form \code{/nodejs/bin/node} healthcheck for distroless TMS.
+  \item \code{gateway/internal/tazama/client.go} --- Distinct \code{PGMSG8-} \code{MsgId} for \code{pacs.008.001.10} to satisfy \code{UNIQUE (msgId, tenantId)}.
+  \item \code{gateway/internal/server/batch3\_live\_tazama\_verification\_test.go} --- Added \code{KYNEX\_TEST\_LIVE\_TAZAMA=1}-gated live E2E, authority invariant, and 6-scenario failure-handling suite.
+\end{itemize}
+\textbf{Passing regression checks:} \code{gofmt -l gateway} (clean), \code{go vet ./...} (exit 0), \code{go test -count=1 ./internal/tazama/...} (\code{2.347s}), and \code{go test -count=1 -run TestBatch3 ./internal/server/...} (\code{23.938s}).
+
+% ============================================================================
+% SECTION 09 -- CONSOLIDATED RESULTS AND LIMITATIONS
+% ============================================================================
+\section{Consolidated Results and Limitations}
+
+\begin{resultbox}{Consolidated Status Matrix}
+Across all evaluated domains, \textbf{zero \code{FAIL}} results were recorded. Three areas carry explicit \badgepartial\ or \badgenottested\ qualifications so judges can accurately separate demonstrated evidence from remaining gaps.
+\end{resultbox}
+
+\begin{table}[H]
+\centering
+\small
+\begin{tabularx}{\textwidth}{L{4.5cm}C{2.0cm}L{3.1cm}Y}
+  \toprule
+  \rowcolor{pgNavy}
+  \textcolor{white}{\textbf{Validation Area}} &
+  \textcolor{white}{\textbf{Status}} &
+  \textcolor{white}{\textbf{Primary Evidence}} &
+  \textcolor{white}{\textbf{Key Scope / Qualification}} \\
+  \midrule
+  Batch 1 core automated suites & \badgepass & Reported B1 outputs & 37 Rust, 37 Py, 22 CLI, 3 DB, 2 WA, 19 Srv, 8 Wkr \\
+  Batch 1 Docker Compose DB & \badgenottested & N/A & Batch 1 used PostgreSQL 19 locally \\
+  Batch 2 standalone verification & \badgepartial & Inspected artifacts & Runtime E2E not established at B2 completion; no count invented \\
+  Attack Arena (74 scenarios) & \badgepass & \code{arena\_test.go} / CLI & 61 BLOCKED, 13 DETECTED, 0 failed/inconclusive \\
+  Tazama v4.0.0 live deployment & \badgepass & Live Verification MD & 12 containers, loopback-only, 0 restarts, 0 secrets leaked \\
+  Live Tazama E2E correlation & \badgepass & \code{TestLiveTazamaV4\_*} & \code{NALT} / 200 $\rightarrow$ \code{CLEAR}, permit, capture, audit valid \\
+  Authority invariant (live) & \badgepass & Rust + Gateway live & Real \code{CLEAR} cannot override over-budget \code{BLOCK} \\
+  Live failure handling (6/6) & \badgepass & Live Verification MD & Malformed, mismatch, replay, timeout, TMS/NATS down + recovery \\
+  Post-payment \code{pacs.002} feedback & \badgepartial & Live Tazama PG & Eval rows created; history PK keeps only initial \code{ACCP} \\
+  Live adverse risk alert (\code{ALRT}) & \badgenottested & Upstream default rules & Default v4.0.0 config yields \code{NALT}; not fabricated \\
+  Regression checks post-fix & \badgepass & \code{go vet} / \code{go test} & \code{gofmt}, \code{go vet}, \code{tazama}, \code{TestBatch3} all exit 0 \\
+  Real payment rails / prod TLS & \badgenottested & Out of scope & \code{MockProvider} only; local \code{NODE\_ENV=dev} stack \\
+  \bottomrule
+\end{tabularx}
+\end{table}
+
+\subsection{Residual Security Risks \& Outstanding Gaps}
+\begin{itemize}
+  \item \textbf{No real payment rail integration:} All executions use \code{MockProvider}; real UPI, card, or bank webhook reconciliation and settlement finality remain untested.
+  \item \textbf{Local dev transport hardening:} The local Tazama Docker stack runs \code{NODE\_ENV=dev} without container-to-container mTLS or NATS authentication (mitigated locally by \code{127.0.0.1} binding, but unsuitable for production).
+  \item \textbf{Default Tazama rule coverage:} Live \code{ALRT} / interdiction / \code{EFRuP} block decisions require custom rules, historical velocity, or seeded entity lists.
+  \item \textbf{Upstream \code{pacs.002} primary key behavior:} Tazama v4.0.0 stores one \code{raw\_history.pacs002} row per \code{(endToEndId, tenantId)}, limiting historical lifecycle replay inside Tazama's own history tables.
+  \item \textbf{Platform execution coverage:} Cross-compiled Linux/macOS binaries have not been executed on native Linux/macOS kernels in this milestone, and Batch 4 React UI is not yet built.
+  \item \textbf{Local PDF compilation:} \code{KYNEX\_Security\_Testing\_Validation\_Report.pdf} was not compiled locally because no LaTeX compiler is installed on this host; compile via Overleaf (pdfLaTeX).
+\end{itemize}
+
+% ============================================================================
+% SECTION 10 -- CONCLUSION
+% ============================================================================
+\section{Conclusion}
+
+Across Batch 1 foundational testing, Batch 2 artifact inspection, the 74-scenario Batch 3 Attack Arena, and live Tazama v4.0.0 Docker verification, KYNEX demonstrated its core design thesis: \textbf{AI agents can initiate payment workflows without holding payment credentials, while deterministic policy enforcement remains firmly in the Rust core.}
+
+Specifically, existing evidence demonstrates:
+\begin{itemize}
+  \item Strict authentication, Ed25519 signing, replay prevention, and role separation across agents, users, and administrators.
+  \item Resilient defence across 74 adversarial scenarios (\textbf{61 BLOCKED}, \textbf{13 DETECTED}, \textbf{0 FAILED}, \textbf{0 INCONCLUSIVE}) spanning identity, Mission, integrity, execution, prompt injection, infrastructure, and audit tampering.
+  \item Genuine, verified interoperability with pinned Tazama v4.0.0 over HTTP and NATS --- including correlation, persistence, audit verification, 6/6 fail-closed failure modes, and proof that live external \code{CLEAR} cannot override a core KYNEX \code{BLOCK}.
+\end{itemize}
+
+These results represent meaningful prototype-stage engineering validation, \textbf{not} a claim of absolute security, universal coverage, or third-party certification. Addressing the disclosed gaps --- particularly production transport security, real payment-rail reconciliation, live adverse risk rules, and independent external auditing --- remains essential before any production deployment.
+
+\end{document}

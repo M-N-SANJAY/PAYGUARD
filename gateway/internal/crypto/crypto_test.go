@@ -10,7 +10,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/payguard/gateway/internal/crypto"
+	"github.com/kynex/gateway/internal/crypto"
 )
 
 func TestCanonicalMarshalDeterminismNFCAndFloatRejection(t *testing.T) {
@@ -62,18 +62,18 @@ func TestCanonicalMarshalDeterminismNFCAndFloatRejection(t *testing.T) {
 }
 
 func TestKeyManagerFailClosedAndFixtureRejection(t *testing.T) {
-	t.Setenv("PAYGUARD_ENV", "production")
-	t.Setenv("PAYGUARD_AGENT_AUTH_KEY", "")
-	t.Setenv("PAYGUARD_APPROVAL_SIGNING_KEY", "")
-	t.Setenv("PAYGUARD_PERMIT_SIGNING_KEY", "")
-	t.Setenv("PAYGUARD_DATA_ENCRYPTION_KEY", "")
+	t.Setenv("KYNEX_ENV", "production")
+	t.Setenv("KYNEX_AGENT_AUTH_KEY", "")
+	t.Setenv("KYNEX_APPROVAL_SIGNING_KEY", "")
+	t.Setenv("KYNEX_PERMIT_SIGNING_KEY", "")
+	t.Setenv("KYNEX_DATA_ENCRYPTION_KEY", "")
 
 	if _, err := crypto.LoadKeyManagerFromEnv(); !errors.Is(err, crypto.ErrMissingRequiredKey) {
 		t.Fatalf("production with missing keys must fail closed, got %v", err)
 	}
 
 	// Fixture/uniform keys rejected even in development mode.
-	t.Setenv("PAYGUARD_ENV", "development")
+	t.Setenv("KYNEX_ENV", "development")
 	for _, fill := range []byte{0x00, 0x11, 0x22, 0x33, 0xff} {
 		raw := bytes.Repeat([]byte{fill}, 32)
 		spec := fmt.Sprintf("fix-k1:v1:%s", hex.EncodeToString(raw))
@@ -81,9 +81,21 @@ func TestKeyManagerFailClosedAndFixtureRejection(t *testing.T) {
 			t.Fatalf("fill 0x%02x must be rejected, got %v", fill, err)
 		}
 	}
+	var literalFixture [32]byte
+	copy(literalFixture[:], []byte("kynex-test-fixture-key-000000000"))
+	if !crypto.IsForbiddenWeakOrFixtureKey(literalFixture) {
+		t.Fatalf("expected 32-byte fixture literal to be rejected")
+	}
+	var randKey [32]byte
+	if _, err := rand.Read(randKey[:]); err != nil {
+		t.Fatalf("rand.Read: %v", err)
+	}
+	if crypto.IsForbiddenWeakOrFixtureKey(randKey) {
+		t.Fatalf("unexpected rejection of random 32-byte key")
+	}
 
-	// Invalid PAYGUARD_ENV fails closed.
-	t.Setenv("PAYGUARD_ENV", "bogus-mode")
+	// Invalid KYNEX_ENV fails closed.
+	t.Setenv("KYNEX_ENV", "bogus-mode")
 	if _, err := crypto.LoadKeyManagerFromEnv(); !errors.Is(err, crypto.ErrInvalidRuntimeMode) {
 		t.Fatalf("expected ErrInvalidRuntimeMode, got %v", err)
 	}

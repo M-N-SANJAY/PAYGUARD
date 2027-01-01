@@ -4,7 +4,7 @@ import (
 	"context"
 	"testing"
 
-	"github.com/payguard/gateway/internal/arena"
+	"github.com/kynex/gateway/internal/arena"
 )
 
 func TestFullAttackArenaProtectionOn(t *testing.T) {

@@ -6,7 +6,7 @@ via:
 - ``roles.merchant_payment_processor_mcp.server.initiate_payment``
 - ``roles.merchant_agent_mcp.server.complete_checkout`` over a real localhost HTTP
   ``roles.merchant_payment_processor_mcp.trigger_server.TriggerHandler``
-with ``PAYGUARD_ENABLED=true`` and a real PAYGUARD Go gateway + Rust worker + PostgreSQL.
+with ``KYNEX_ENABLED=true`` and a real KYNEX Go gateway + Rust worker + PostgreSQL.
 """
 
 from __future__ import annotations

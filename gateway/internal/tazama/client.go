@@ -74,23 +74,23 @@ func ConfigFromEnv() Config {
 	}
 
 	return Config{
-		Enabled:             envBool("PAYGUARD_TAZAMA_ENABLED", false),
-		TMSBaseURL:          strings.TrimRight(envStr("PAYGUARD_TAZAMA_TMS_URL", "http://127.0.0.1:5000"), "/"),
-		NATSURL:             envStr("PAYGUARD_TAZAMA_NATS_URL", "nats://127.0.0.1:4222"),
-		AdjudicationSubject: envStr("PAYGUARD_TAZAMA_ADJUDICATION_SUBJECT", DefaultAdjudicationSubject),
-		InterdictionSubject: envStr("PAYGUARD_TAZAMA_INTERDICTION_SUBJECT", DefaultInterdictionSubject),
-		TenantID:            envStr("PAYGUARD_TAZAMA_TENANT_ID", DefaultTenantID),
-		HTTPTimeout:         envDur("PAYGUARD_TAZAMA_HTTP_TIMEOUT", 2*time.Second),
-		EvalTimeout:         envDur("PAYGUARD_TAZAMA_EVAL_TIMEOUT", 4*time.Second),
-		MaxHTTPRetries:      envInt("PAYGUARD_TAZAMA_HTTP_RETRIES", 1),
-		MaxResultAge:        envDur("PAYGUARD_TAZAMA_MAX_RESULT_AGE", 30*time.Second),
-		MaxInFlight:         envInt("PAYGUARD_TAZAMA_MAX_INFLIGHT", 256),
-		BreakerThreshold:    envInt("PAYGUARD_TAZAMA_BREAKER_THRESHOLD", 3),
-		BreakerResetTimeout: envDur("PAYGUARD_TAZAMA_BREAKER_RESET", 10*time.Second),
+		Enabled:             envBool("KYNEX_TAZAMA_ENABLED", false),
+		TMSBaseURL:          strings.TrimRight(envStr("KYNEX_TAZAMA_TMS_URL", "http://127.0.0.1:5000"), "/"),
+		NATSURL:             envStr("KYNEX_TAZAMA_NATS_URL", "nats://127.0.0.1:4222"),
+		AdjudicationSubject: envStr("KYNEX_TAZAMA_ADJUDICATION_SUBJECT", DefaultAdjudicationSubject),
+		InterdictionSubject: envStr("KYNEX_TAZAMA_INTERDICTION_SUBJECT", DefaultInterdictionSubject),
+		TenantID:            envStr("KYNEX_TAZAMA_TENANT_ID", DefaultTenantID),
+		HTTPTimeout:         envDur("KYNEX_TAZAMA_HTTP_TIMEOUT", 2*time.Second),
+		EvalTimeout:         envDur("KYNEX_TAZAMA_EVAL_TIMEOUT", 4*time.Second),
+		MaxHTTPRetries:      envInt("KYNEX_TAZAMA_HTTP_RETRIES", 1),
+		MaxResultAge:        envDur("KYNEX_TAZAMA_MAX_RESULT_AGE", 30*time.Second),
+		MaxInFlight:         envInt("KYNEX_TAZAMA_MAX_INFLIGHT", 256),
+		BreakerThreshold:    envInt("KYNEX_TAZAMA_BREAKER_THRESHOLD", 3),
+		BreakerResetTimeout: envDur("KYNEX_TAZAMA_BREAKER_RESET", 10*time.Second),
 	}
 }
 
-// RiskEvalRequest carries ONLY verified PAYGUARD data for Tazama screening.
+// RiskEvalRequest carries ONLY verified KYNEX data for Tazama screening.
 type RiskEvalRequest struct {
 	TxID        string
 	MissionID   string
@@ -169,7 +169,7 @@ type Evaluator interface {
 	Close() error
 }
 
-// MapPaymentStageToISOTxSts maps PAYGUARD lifecycle stages to ISO 20022 TxSts codes.
+// MapPaymentStageToISOTxSts maps KYNEX lifecycle stages to ISO 20022 TxSts codes.
 // Authorization is NEVER reported as settlement ("ACCC").
 func MapPaymentStageToISOTxSts(stage string) (string, error) {
 	switch strings.ToUpper(strings.TrimSpace(stage)) {
@@ -198,7 +198,7 @@ type cachedEval struct {
 	expiresAt time.Time
 }
 
-// Client integrates PAYGUARD with pinned official Tazama v4.0.0 over HTTP (TMS) + NATS (CMSRequest).
+// Client integrates KYNEX with pinned official Tazama v4.0.0 over HTTP (TMS) + NATS (CMSRequest).
 type Client struct {
 	cfg        Config
 	httpClient *http.Client
@@ -303,7 +303,7 @@ func (c *Client) ensureNATSConnected() error {
 		nats.Timeout(c.cfg.HTTPTimeout),
 		nats.MaxReconnects(-1),
 		nats.ReconnectWait(200*time.Millisecond),
-		nats.Name("payguard-tazama-adapter"),
+		nats.Name("kynex-tazama-adapter"),
 	)
 	if err != nil {
 		c.lastErr.Store(err.Error())
@@ -375,7 +375,7 @@ func extractCorrelationMsgID(raw []byte) string {
 }
 
 func (c *Client) DeterministicIDs(txID string) (msgID, endToEndID string) {
-	sum := sha256.Sum256([]byte("payguard-tazama-v4:" + txID))
+	sum := sha256.Sum256([]byte("kynex-tazama-v4:" + txID))
 	short := hex.EncodeToString(sum[:10])
 	return "PGMSG-" + short, "PGE2E-" + short
 }

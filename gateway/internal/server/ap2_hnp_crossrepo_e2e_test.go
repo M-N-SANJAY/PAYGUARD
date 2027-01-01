@@ -18,8 +18,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/payguard/gateway/internal/evidence"
-	"github.com/payguard/gateway/internal/server"
+	"github.com/kynex/gateway/internal/evidence"
+	"github.com/kynex/gateway/internal/server"
 )
 
 func verifyES256JWT(t *testing.T, jwtToken string, jwk map[string]any) map[string]any {
@@ -76,7 +76,7 @@ func verifyES256JWT(t *testing.T, jwtToken string, jwk map[string]any) map[strin
 // TestAP2HumanNotPresentCrossRepoE2E verifies all 9 HNP autonomous scenarios against:
 // - Real Google AP2 v0.2 open->closed delegation chains & MCP servers
 // - Real localhost HTTP trigger_server.py boundary for merchant_agent_mcp.complete_checkout
-// - Real PAYGUARD Go gateway (Ed25519 agent auth + WebAuthn consumer session)
+// - Real KYNEX Go gateway (Ed25519 agent auth + WebAuthn consumer session)
 // - Real Rust authorization worker (Rules 1-10) + Python AP2 verifier
 // - Real isolated PostgreSQL cluster + MockProvider call-count assertions
 func TestAP2HumanNotPresentCrossRepoE2E(t *testing.T) {
@@ -108,18 +108,18 @@ func TestAP2HumanNotPresentCrossRepoE2E(t *testing.T) {
 		"TEMP_DB_DIR":                             ap2TempDB,
 		"LOGS_DIR":                                logsDir,
 		"AP2_TOKEN_STORE_PATH":                    filepath.Join(ap2TempDB, "ap2_token_store.json"),
-		"PAYGUARD_ENABLED":                        "true",
-		"PAYGUARD_PYTHON_ROOT":                    filepath.Join(env.root, "python"),
-		"PAYGUARD_GATEWAY_URL":                    env.ts.URL,
-		"PAYGUARD_AGENT_ID":                       "AGT_AP2_HNP",
-		"PAYGUARD_AGENT_KEY_ID":                   "ap2-hnp-ed25519-v1",
-		"PAYGUARD_AGENT_ED25519_PRIVATE_KEY_PATH": agtPrivPath,
-		"PAYGUARD_MISSION_ID":                     "MIS_AP2_HNP",
-		"PAYGUARD_MISSION_VERSION":                "1",
-		"PAYGUARD_USER_PUBLIC_JWK_PATH":           filepath.Join(ap2TempDB, "agent_provider_signing_key.pub"),
-		"PAYGUARD_MERCHANT_PUBLIC_JWK_PATH":       filepath.Join(ap2TempDB, "merchant_signing_key.pub"),
-		"PAYGUARD_AGENT_AP2_PUBLIC_JWK_PATH":      filepath.Join(ap2TempDB, "agent_signing_key.pub"),
-		"PAYGUARD_FRONTEND_URL":                   "http://localhost:5173",
+		"KYNEX_ENABLED":                        "true",
+		"KYNEX_PYTHON_ROOT":                    filepath.Join(env.root, "python"),
+		"KYNEX_GATEWAY_URL":                    env.ts.URL,
+		"KYNEX_AGENT_ID":                       "AGT_AP2_HNP",
+		"KYNEX_AGENT_KEY_ID":                   "ap2-hnp-ed25519-v1",
+		"KYNEX_AGENT_ED25519_PRIVATE_KEY_PATH": agtPrivPath,
+		"KYNEX_MISSION_ID":                     "MIS_AP2_HNP",
+		"KYNEX_MISSION_VERSION":                "1",
+		"KYNEX_USER_PUBLIC_JWK_PATH":           filepath.Join(ap2TempDB, "agent_provider_signing_key.pub"),
+		"KYNEX_MERCHANT_PUBLIC_JWK_PATH":       filepath.Join(ap2TempDB, "merchant_signing_key.pub"),
+		"KYNEX_AGENT_AP2_PUBLIC_JWK_PATH":      filepath.Join(ap2TempDB, "agent_signing_key.pub"),
+		"KYNEX_FRONTEND_URL":                   "http://localhost:5173",
 	}
 
 	keys := runAP2Driver(t, ap2Python, driverScript, map[string]any{
@@ -161,7 +161,7 @@ func TestAP2HumanNotPresentCrossRepoE2E(t *testing.T) {
 		"agent_id":                              "AGT_AP2_HNP",
 		"purpose":                               "Autonomous sneaker drop",
 		"currency":                              "USD",
-		"max_item_price_paise":                  15000, // $150 item cap in PAYGUARD
+		"max_item_price_paise":                  15000, // $150 item cap in KYNEX
 		"max_total_paise":                       50000, // $500 cumulative cap
 		"max_qty_per_tx":                        2,
 		"max_total_qty":                         10,
@@ -255,10 +255,10 @@ func TestAP2HumanNotPresentCrossRepoE2E(t *testing.T) {
 		allowTokInfo = mint(map[string]any{"amount_cents": 12000, "open_max_cents": 20000})
 		secretTokens = append(secretTokens, allowTokInfo["payment_token"].(string))
 		rAllow := invokeMPP(allowTokInfo, nil)
-		if rAllow["status"] != "success" || rAllow["payguard_decision"] != "ALLOW" || rAllow["ap2_verified"] != true || rAllow["receipt_signed"] != true {
+		if rAllow["status"] != "success" || rAllow["kynex_decision"] != "ALLOW" || rAllow["ap2_verified"] != true || rAllow["receipt_signed"] != true {
 			t.Fatalf("HNP ALLOW failed: %+v", rAllow)
 		}
-		allowTxID = rAllow["payguard_tx_id"].(string)
+		allowTxID = rAllow["kynex_tx_id"].(string)
 		allowReceiptJWT, _ = rAllow["payment_receipt"].(string)
 		rcptPayload := verifyES256JWT(t, allowReceiptJWT, mppPublicJWK)
 		if rcptPayload["status"] != "Success" {
@@ -294,8 +294,8 @@ func TestAP2HumanNotPresentCrossRepoE2E(t *testing.T) {
 			t.Run(tc.name, func(t *testing.T) {
 				tok := mint(tc.opts)
 				res := invokeMPP(tok, nil)
-				if res["error"] != "payguard_blocked" || res["provider_executed"] != false || res["ap2_verified"] != false {
-					t.Fatalf("%s expected payguard_blocked with ap2_verified=false, got %+v", tc.name, res)
+				if res["error"] != "kynex_blocked" || res["provider_executed"] != false || res["ap2_verified"] != false {
+					t.Fatalf("%s expected kynex_blocked with ap2_verified=false, got %+v", tc.name, res)
 				}
 				assertProvider(t, tc.name, 1, 1)
 			})
@@ -313,8 +313,8 @@ func TestAP2HumanNotPresentCrossRepoE2E(t *testing.T) {
 			t.Run(tc.name, func(t *testing.T) {
 				tok := mint(tc.opts)
 				res := invokeMPP(tok, nil)
-				if res["error"] != "payguard_blocked" || res["provider_executed"] != false || res["ap2_verified"] != false {
-					t.Fatalf("%s expected payguard_blocked with ap2_verified=false, got %+v", tc.name, res)
+				if res["error"] != "kynex_blocked" || res["provider_executed"] != false || res["ap2_verified"] != false {
+					t.Fatalf("%s expected kynex_blocked with ap2_verified=false, got %+v", tc.name, res)
 				}
 				assertProvider(t, tc.name, 1, 1)
 			})
@@ -335,8 +335,8 @@ func TestAP2HumanNotPresentCrossRepoE2E(t *testing.T) {
 			t.Run(tc.name, func(t *testing.T) {
 				tok := mint(tc.opts)
 				res := invokeMPP(tok, nil)
-				if res["error"] != "payguard_blocked" || res["provider_executed"] != false {
-					t.Fatalf("%s expected payguard_blocked with zero provider calls, got %+v", tc.name, res)
+				if res["error"] != "kynex_blocked" || res["provider_executed"] != false {
+					t.Fatalf("%s expected kynex_blocked with zero provider calls, got %+v", tc.name, res)
 				}
 				assertProvider(t, tc.name, 1, 1)
 			})
@@ -356,8 +356,8 @@ func TestAP2HumanNotPresentCrossRepoE2E(t *testing.T) {
 			t.Run(tc.name, func(t *testing.T) {
 				tok := mint(tc.opts)
 				res := invokeMPP(tok, nil)
-				if res["error"] != "payguard_blocked" || res["provider_executed"] != false {
-					t.Fatalf("%s expected payguard_blocked with zero provider calls, got %+v", tc.name, res)
+				if res["error"] != "kynex_blocked" || res["provider_executed"] != false {
+					t.Fatalf("%s expected kynex_blocked with zero provider calls, got %+v", tc.name, res)
 				}
 				assertProvider(t, tc.name, 1, 1)
 			})
@@ -367,17 +367,17 @@ func TestAP2HumanNotPresentCrossRepoE2E(t *testing.T) {
 	t.Run("06_MandateReplayAndSingleUseProtection", func(t *testing.T) {
 		// Exact settled idempotent replay returns persisted ALLOW without executing provider again.
 		rReplay := invokeMPP(allowTokInfo, nil)
-		if rReplay["status"] != "success" || rReplay["payguard_decision"] != "ALLOW" || rReplay["is_idempotent_replay"] != true || rReplay["provider_executed"] != false {
+		if rReplay["status"] != "success" || rReplay["kynex_decision"] != "ALLOW" || rReplay["is_idempotent_replay"] != true || rReplay["provider_executed"] != false {
 			t.Fatalf("expected settled idempotent replay without provider execution, got %+v", rReplay)
 		}
 		assertProvider(t, "settled replay", 1, 1)
 
 		// Attempted reuse of the consumed mandate under a NEW tx_id and idempotency_key must fail closed.
 		rReuse := invokeMPP(allowTokInfo, map[string]any{
-			"payguard_tx_id":           allowTxID + "_REUSE",
-			"payguard_idempotency_key": "idem_reuse_" + allowTxID,
+			"kynex_tx_id":           allowTxID + "_REUSE",
+			"kynex_idempotency_key": "idem_reuse_" + allowTxID,
 		})
-		if rReuse["error"] != "payguard_blocked" || rReuse["provider_executed"] != false {
+		if rReuse["error"] != "kynex_blocked" || rReuse["provider_executed"] != false {
 			t.Fatalf("expected reuse under new tx_id to be blocked, got %+v", rReuse)
 		}
 		reasonsJSON, _ := json.Marshal(rReuse["reason_codes"])
@@ -392,10 +392,10 @@ func TestAP2HumanNotPresentCrossRepoE2E(t *testing.T) {
 		askTokInfo = mint(map[string]any{"amount_cents": 12000, "open_max_cents": 20000, "expected_total_minor": 10000})
 		secretTokens = append(secretTokens, askTokInfo["payment_token"].(string))
 		rAsk := invokeMPP(askTokInfo, nil)
-		if rAsk["status"] != "approval_required" || rAsk["payguard_decision"] != "ASK_USER" || rAsk["provider_executed"] != false {
+		if rAsk["status"] != "approval_required" || rAsk["kynex_decision"] != "ASK_USER" || rAsk["provider_executed"] != false {
 			t.Fatalf("expected HNP ASK_USER pause, got %+v", rAsk)
 		}
-		askTxID = rAsk["payguard_tx_id"].(string)
+		askTxID = rAsk["kynex_tx_id"].(string)
 		assertProvider(t, "HNP ASK_USER pause", 1, 1)
 
 		// Approve exact paused transaction via consumer WebAuthn session.
@@ -413,11 +413,11 @@ func TestAP2HumanNotPresentCrossRepoE2E(t *testing.T) {
 		}
 
 		rResume := invokeMPP(askTokInfo, map[string]any{
-			"payguard_tx_id":          askTxID,
-			"payguard_resume_pending": true,
-			"payguard_approval_token": apprView["approval_id"],
+			"kynex_tx_id":          askTxID,
+			"kynex_resume_pending": true,
+			"kynex_approval_token": apprView["approval_id"],
 		})
-		if rResume["status"] != "success" || rResume["payguard_decision"] != "ALLOW" || rResume["provider_executed"] != true || rResume["receipt_signed"] != true {
+		if rResume["status"] != "success" || rResume["kynex_decision"] != "ALLOW" || rResume["provider_executed"] != true || rResume["receipt_signed"] != true {
 			t.Fatalf("expected HNP approved resume ALLOW + signed receipt, got %+v", rResume)
 		}
 		verifyES256JWT(t, rResume["payment_receipt"].(string), mppPublicJWK)
@@ -429,16 +429,16 @@ func TestAP2HumanNotPresentCrossRepoE2E(t *testing.T) {
 		if rCancelAsk["status"] != "approval_required" {
 			t.Fatalf("expected HNP ASK_USER before cancel, got %+v", rCancelAsk)
 		}
-		cancelTxID := rCancelAsk["payguard_tx_id"].(string)
+		cancelTxID := rCancelAsk["kynex_tx_id"].(string)
 		st, _, raw = env.doJSON(http.MethodPost, "/v1/payments/"+cancelTxID+"/cancel", aliceTok, map[string]any{"reason": "consumer declined"})
 		if st != http.StatusOK {
 			t.Fatalf("cancel HNP tx failed: %d %s", st, raw)
 		}
 		rCancelResume := invokeMPP(cancelTokInfo, map[string]any{
-			"payguard_tx_id":          cancelTxID,
-			"payguard_resume_pending": true,
+			"kynex_tx_id":          cancelTxID,
+			"kynex_resume_pending": true,
 		})
-		if rCancelResume["error"] != "payguard_blocked" || rCancelResume["provider_executed"] != false {
+		if rCancelResume["error"] != "kynex_blocked" || rCancelResume["provider_executed"] != false {
 			t.Fatalf("expected cancelled HNP resume to fail closed, got %+v", rCancelResume)
 		}
 		cancelReasons, _ := json.Marshal(rCancelResume["reason_codes"])
@@ -461,7 +461,7 @@ func TestAP2HumanNotPresentCrossRepoE2E(t *testing.T) {
 			})
 		}
 
-		// Valid $100 autonomous checkout through real complete_checkout -> HTTP POST /initiate-payment -> PAYGUARD.
+		// Valid $100 autonomous checkout through real complete_checkout -> HTTP POST /initiate-payment -> KYNEX.
 		okTok := mint(map[string]any{"amount_cents": 10000, "open_max_cents": 20000, "used": false})
 		secretTokens = append(secretTokens, okTok["payment_token"].(string))
 		rOk := invokeHTTP(okTok)
@@ -488,8 +488,8 @@ func TestAP2HumanNotPresentCrossRepoE2E(t *testing.T) {
 		// Over-budget $180 checkout -> error propagated cleanly, zero checkout_receipt, zero provider calls.
 		blockTok := mint(map[string]any{"amount_cents": 18000, "open_max_cents": 25000, "used": false})
 		rBlk := invokeHTTP(blockTok)
-		if rBlk["ok"] != false || !strings.Contains(rBlk["error"].(string), "payguard_blocked") {
-			t.Fatalf("expected payguard_blocked propagated from trigger_server HTTP, got %+v", rBlk)
+		if rBlk["ok"] != false || !strings.Contains(rBlk["error"].(string), "kynex_blocked") {
+			t.Fatalf("expected kynex_blocked propagated from trigger_server HTTP, got %+v", rBlk)
 		}
 		assertProvider(t, "HTTP complete_checkout BLOCK", 3, 3)
 

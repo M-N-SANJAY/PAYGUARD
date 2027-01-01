@@ -9,7 +9,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/payguard/gateway/internal/db"
+	"github.com/kynex/gateway/internal/db"
 )
 
 // AllScenarios returns all 74 deterministic Attack Arena scenarios:

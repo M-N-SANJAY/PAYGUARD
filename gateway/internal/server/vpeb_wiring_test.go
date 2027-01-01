@@ -9,10 +9,10 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/payguard/gateway/internal/crypto"
-	"github.com/payguard/gateway/internal/db"
-	"github.com/payguard/gateway/internal/evidence"
-	"github.com/payguard/gateway/internal/server"
+	"github.com/kynex/gateway/internal/crypto"
+	"github.com/kynex/gateway/internal/db"
+	"github.com/kynex/gateway/internal/evidence"
+	"github.com/kynex/gateway/internal/server"
 )
 
 func TestVPEBPostgresWiringReadinessFailureSemanticsAndRestart(t *testing.T) {

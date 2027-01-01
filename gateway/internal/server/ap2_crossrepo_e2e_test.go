@@ -14,8 +14,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/payguard/gateway/internal/evidence"
-	"github.com/payguard/gateway/internal/server"
+	"github.com/kynex/gateway/internal/evidence"
+	"github.com/kynex/gateway/internal/server"
 )
 
 func runAP2Driver(t *testing.T, ap2Python, driverScript string, req map[string]any) map[string]any {
@@ -45,9 +45,9 @@ func runAP2Driver(t *testing.T, ap2Python, driverScript string, req map[string]a
 
 // TestAP2HumanPresentCrossRepoE2E proves all 15 required integration tests against:
 // - Real Google AP2 sample role code (C:\dev\AP2)
-// - Real PAYGUARD Go gateway (Ed25519 agent auth + WebAuthn consumer session)
+// - Real KYNEX Go gateway (Ed25519 agent auth + WebAuthn consumer session)
 // - Real Rust authorization worker (Rules 1–10)
-// - Real Python AP2 verifier (payguard_ap2)
+// - Real Python AP2 verifier (kynex_ap2)
 // - Real isolated PostgreSQL database (testpg)
 // - Real MockProvider call-count assertions
 func TestAP2HumanPresentCrossRepoE2E(t *testing.T) {
@@ -95,18 +95,18 @@ func TestAP2HumanPresentCrossRepoE2E(t *testing.T) {
 		"AGENT_PROVIDER_PUBLIC_KEY_PATH":          filepath.Join(ap2TempDB, "agent_provider_signing_key.pub"),
 		"MERCHANT_SIGNING_KEY_PATH":               filepath.Join(ap2TempDB, "merchant_signing_key.pem"),
 		"MERCHANT_PUBLIC_KEY_PATH":                filepath.Join(ap2TempDB, "merchant_signing_key.pub"),
-		"PAYGUARD_ENABLED":                        "true",
-		"PAYGUARD_SKIP_MOCK_OTP":                  "true",
-		"PAYGUARD_PYTHON_ROOT":                    filepath.Join(env.root, "python"),
-		"PAYGUARD_GATEWAY_URL":                    env.ts.URL,
-		"PAYGUARD_AGENT_ID":                       "AGT_AP2_REAL",
-		"PAYGUARD_AGENT_KEY_ID":                   "ap2-ed25519-v1",
-		"PAYGUARD_AGENT_ED25519_PRIVATE_KEY_PATH": agtPrivPath,
-		"PAYGUARD_MISSION_ID":                     "MIS_AP2_REAL",
-		"PAYGUARD_MISSION_VERSION":                "1",
-		"PAYGUARD_USER_PUBLIC_JWK_PATH":           filepath.Join(ap2TempDB, "agent_provider_signing_key.pub"),
-		"PAYGUARD_MERCHANT_PUBLIC_JWK_PATH":       filepath.Join(ap2TempDB, "merchant_signing_key.pub"),
-		"PAYGUARD_FRONTEND_URL":                   "http://localhost:5173",
+		"KYNEX_ENABLED":                        "true",
+		"KYNEX_SKIP_MOCK_OTP":                  "true",
+		"KYNEX_PYTHON_ROOT":                    filepath.Join(env.root, "python"),
+		"KYNEX_GATEWAY_URL":                    env.ts.URL,
+		"KYNEX_AGENT_ID":                       "AGT_AP2_REAL",
+		"KYNEX_AGENT_KEY_ID":                   "ap2-ed25519-v1",
+		"KYNEX_AGENT_ED25519_PRIVATE_KEY_PATH": agtPrivPath,
+		"KYNEX_MISSION_ID":                     "MIS_AP2_REAL",
+		"KYNEX_MISSION_VERSION":                "1",
+		"KYNEX_USER_PUBLIC_JWK_PATH":           filepath.Join(ap2TempDB, "agent_provider_signing_key.pub"),
+		"KYNEX_MERCHANT_PUBLIC_JWK_PATH":       filepath.Join(ap2TempDB, "merchant_signing_key.pub"),
+		"KYNEX_FRONTEND_URL":                   "http://localhost:5173",
 	}
 
 	// Generate real AP2 sample user & merchant EC P-256 keys via AP2 roles.
@@ -204,16 +204,16 @@ func TestAP2HumanPresentCrossRepoE2E(t *testing.T) {
 		}
 	}
 
-	// Test 1 & 2 & 13: Valid human-present AP2 payment reaches PAYGUARD -> ALLOW -> mock provider -> PaymentReceipt.
+	// Test 1 & 2 & 13: Valid human-present AP2 payment reaches KYNEX -> ALLOW -> mock provider -> PaymentReceipt.
 	bAllow := mint(map[string]any{"amount_usd": 100.00})
 	rAllow := invoke(bAllow, nil)
 	if rAllow["state"] != "completed" {
 		t.Fatalf("Test 1/2 expected completed ALLOW, got %+v", rAllow)
 	}
-	pgSum := rAllow["message_data"].(map[string]any)["payguard"].(map[string]any)
-	allowTxID := pgSum["payguard_tx_id"].(string)
-	if pgSum["payguard_decision"] != "ALLOW" || pgSum["ap2_verified"] != true || pgSum["provider_executed"] != true {
-		t.Fatalf("Test 1/2 unexpected payguard summary: %+v", pgSum)
+	pgSum := rAllow["message_data"].(map[string]any)["kynex"].(map[string]any)
+	allowTxID := pgSum["kynex_tx_id"].(string)
+	if pgSum["kynex_decision"] != "ALLOW" || pgSum["ap2_verified"] != true || pgSum["provider_executed"] != true {
+		t.Fatalf("Test 1/2 unexpected kynex summary: %+v", pgSum)
 	}
 	if pgSum["receipt_signed"] != false {
 		t.Fatalf("Test 13 honest signature flag violated: unsigned HP receipt claimed signed")
@@ -229,7 +229,7 @@ func TestAP2HumanPresentCrossRepoE2E(t *testing.T) {
 
 	// Test 12: Duplicate request & idempotency replay -> zero extra provider calls.
 	rDup := invoke(bAllow, nil)
-	pgDup := rDup["message_data"].(map[string]any)["payguard"].(map[string]any)
+	pgDup := rDup["message_data"].(map[string]any)["kynex"].(map[string]any)
 	if rDup["state"] != "completed" || pgDup["is_idempotent_replay"] != true || pgDup["provider_executed"] != false {
 		t.Fatalf("Test 12 expected idempotent replay without provider execution, got %+v", rDup)
 	}
@@ -259,8 +259,8 @@ func TestAP2HumanPresentCrossRepoE2E(t *testing.T) {
 	}
 	chal := rAsk["message_data"].(map[string]any)["challenge"].(map[string]any)
 	askTxID := chal["tx_id"].(string)
-	if chal["type"] != "payguard_approval" {
-		t.Fatalf("Test 4 expected payguard_approval challenge, got %+v", chal)
+	if chal["type"] != "kynex_approval" {
+		t.Fatalf("Test 4 expected kynex_approval challenge, got %+v", chal)
 	}
 	assertProviderCalls("Test 4 ASK_USER pause", 1, 1)
 
@@ -286,8 +286,8 @@ func TestAP2HumanPresentCrossRepoE2E(t *testing.T) {
 	if rResume["state"] != "completed" {
 		t.Fatalf("Test 5 expected completed after approved resume, got %+v", rResume)
 	}
-	pgRes := rResume["message_data"].(map[string]any)["payguard"].(map[string]any)
-	if pgRes["payguard_decision"] != "ALLOW" || pgRes["provider_executed"] != true {
+	pgRes := rResume["message_data"].(map[string]any)["kynex"].(map[string]any)
+	if pgRes["kynex_decision"] != "ALLOW" || pgRes["provider_executed"] != true {
 		t.Fatalf("Test 5 unexpected resume summary: %+v", pgRes)
 	}
 	assertProviderCalls("Test 5 Approved Resume", 2, 2)
@@ -313,7 +313,7 @@ func TestAP2HumanPresentCrossRepoE2E(t *testing.T) {
 	}
 	assertProviderCalls("Test 6 User Cancelled", 2, 2)
 
-	// Test 7: Valid AP2 mandate exceeding PAYGUARD item/budget limit -> BLOCK, 0 provider calls, Error receipt.
+	// Test 7: Valid AP2 mandate exceeding KYNEX item/budget limit -> BLOCK, 0 provider calls, Error receipt.
 	bOver := mint(map[string]any{"amount_usd": 300.00}) // exceeds $250 max_item_price_paise
 	rOver := invoke(bOver, nil)
 	if rOver["state"] != "failed" {

@@ -28,7 +28,7 @@ func findRepoRoot(t *testing.T) string {
 		}
 		parent := filepath.Dir(dir)
 		if parent == dir {
-			t.Fatalf("could not locate PAYGUARD repo root from %s", dir)
+			t.Fatalf("could not locate KYNEX repo root from %s", dir)
 		}
 		dir = parent
 	}
@@ -36,13 +36,13 @@ func findRepoRoot(t *testing.T) string {
 
 func workerBinPath(t *testing.T, root string) string {
 	t.Helper()
-	for _, name := range []string{"payguard.exe", "payguard"} {
+	for _, name := range []string{"kynex.exe", "kynex"} {
 		p := filepath.Join(root, "target", "debug", name)
 		if st, err := os.Stat(p); err == nil && !st.IsDir() {
 			return p
 		}
 	}
-	t.Fatalf("compiled payguard binary not found under %s/target/debug (run cargo build --workspace)", root)
+	t.Fatalf("compiled kynex binary not found under %s/target/debug (run cargo build --workspace)", root)
 	return ""
 }
 
@@ -68,7 +68,7 @@ func waitForPIDGoneWindows(t *testing.T, pid int, timeout time.Duration) {
 }
 
 func TestHelperIgnoreEOF(t *testing.T) {
-	if os.Getenv("PAYGUARD_TEST_HELPER_IGNORE_EOF") != "1" {
+	if os.Getenv("KYNEX_TEST_HELPER_IGNORE_EOF") != "1" {
 		return
 	}
 	time.Sleep(60 * time.Second)
@@ -154,7 +154,7 @@ func TestWorkerCrashFailsClosedAndNeverSilentlyRestarts(t *testing.T) {
 
 func TestBoundedShutdownDoesNotHang(t *testing.T) {
 	cmd := exec.Command(os.Args[0], "-test.run=TestHelperIgnoreEOF")
-	cmd.Env = append(os.Environ(), "PAYGUARD_TEST_HELPER_IGNORE_EOF=1")
+	cmd.Env = append(os.Environ(), "KYNEX_TEST_HELPER_IGNORE_EOF=1")
 	cmd.Stderr = io.Discard
 
 	c, err := startCommand(cmd, 2*time.Second, 400*time.Millisecond)
@@ -183,8 +183,8 @@ func TestUnexpectedGatewayForceKillTerminatesRustWorker(t *testing.T) {
 	}
 
 	root := findRepoRoot(t)
-	gwBin := filepath.Join(t.TempDir(), "payguard-gateway-test.exe")
-	buildCmd := exec.Command("go", "build", "-o", gwBin, "./cmd/payguard-gateway")
+	gwBin := filepath.Join(t.TempDir(), "kynex-gateway-test.exe")
+	buildCmd := exec.Command("go", "build", "-o", gwBin, "./cmd/kynex-gateway")
 	buildCmd.Dir = filepath.Join(root, "gateway")
 	if out, err := buildCmd.CombinedOutput(); err != nil {
 		t.Fatalf("build gateway: %v output=%s", err, string(out))
@@ -198,7 +198,7 @@ func TestUnexpectedGatewayForceKillTerminatesRustWorker(t *testing.T) {
 	_ = ln.Close()
 
 	gwCmd := exec.Command(gwBin, "--listen", addr, "--workspace-root", root, "--worker-bin", workerBinPath(t, root))
-	gwCmd.Env = append(os.Environ(), "PAYGUARD_ADMIN_TOKEN=job-object-test-admin-token")
+	gwCmd.Env = append(os.Environ(), "KYNEX_ADMIN_TOKEN=job-object-test-admin-token")
 	gwCmd.Stderr = io.Discard
 	if err := gwCmd.Start(); err != nil {
 		t.Fatalf("start gateway: %v", err)
@@ -251,8 +251,8 @@ func TestGracefulBackgroundShutdownViaLocalEvent(t *testing.T) {
 	}
 
 	root := findRepoRoot(t)
-	gwBin := filepath.Join(t.TempDir(), "payguard-gateway-graceful.exe")
-	buildCmd := exec.Command("go", "build", "-o", gwBin, "./cmd/payguard-gateway")
+	gwBin := filepath.Join(t.TempDir(), "kynex-gateway-graceful.exe")
+	buildCmd := exec.Command("go", "build", "-o", gwBin, "./cmd/kynex-gateway")
 	buildCmd.Dir = filepath.Join(root, "gateway")
 	if out, err := buildCmd.CombinedOutput(); err != nil {
 		t.Fatalf("build gateway: %v output=%s", err, string(out))
@@ -267,7 +267,7 @@ func TestGracefulBackgroundShutdownViaLocalEvent(t *testing.T) {
 
 	var stderrBuf strings.Builder
 	gwCmd := exec.Command(gwBin, "--listen", addr, "--workspace-root", root, "--worker-bin", workerBinPath(t, root))
-	gwCmd.Env = append(os.Environ(), "PAYGUARD_ADMIN_TOKEN=graceful-event-test-admin-token")
+	gwCmd.Env = append(os.Environ(), "KYNEX_ADMIN_TOKEN=graceful-event-test-admin-token")
 	gwCmd.Stderr = &stderrBuf
 	if err := gwCmd.Start(); err != nil {
 		t.Fatalf("start gateway: %v", err)
@@ -301,8 +301,8 @@ func TestGracefulBackgroundShutdownViaLocalEvent(t *testing.T) {
 		t.Fatalf("gateway never reported healthy worker PID on %s; stderr=%s", addr, stderrBuf.String())
 	}
 
-	// Signal Local\PAYGUARD_SHUTDOWN_<gwPID> via PowerShell EventWaitHandle (exact stop-payguard.ps1 mechanism).
-	evtName := fmt.Sprintf(`Local\PAYGUARD_SHUTDOWN_%d`, gwCmd.Process.Pid)
+	// Signal Local\KYNEX_SHUTDOWN_<gwPID> via PowerShell EventWaitHandle (exact stop-kynex.ps1 mechanism).
+	evtName := fmt.Sprintf(`Local\KYNEX_SHUTDOWN_%d`, gwCmd.Process.Pid)
 	sigCmd := exec.Command("powershell", "-NoProfile", "-Command",
 		fmt.Sprintf(`$e = [System.Threading.EventWaitHandle]::OpenExisting('%s'); [void]$e.Set(); $e.Dispose()`, evtName))
 	if out, err := sigCmd.CombinedOutput(); err != nil {
@@ -324,7 +324,7 @@ func TestGracefulBackgroundShutdownViaLocalEvent(t *testing.T) {
 	if !strings.Contains(logs, "received local graceful shutdown event") {
 		t.Fatalf("missing graceful shutdown event log; stderr=%s", logs)
 	}
-	if !strings.Contains(logs, "payguard-worker: exiting") {
+	if !strings.Contains(logs, "kynex-worker: exiting") {
 		t.Fatalf("missing clean worker EOF exit log; stderr=%s", logs)
 	}
 	waitForPIDGoneWindows(t, workerPID, 3*time.Second)
@@ -336,8 +336,8 @@ func TestHealthzReportsGatewayPIDOnHealthyAndDegradedStates(t *testing.T) {
 	}
 
 	root := findRepoRoot(t)
-	gwBin := filepath.Join(t.TempDir(), "payguard-gateway-healthz.exe")
-	buildCmd := exec.Command("go", "build", "-o", gwBin, "./cmd/payguard-gateway")
+	gwBin := filepath.Join(t.TempDir(), "kynex-gateway-healthz.exe")
+	buildCmd := exec.Command("go", "build", "-o", gwBin, "./cmd/kynex-gateway")
 	buildCmd.Dir = filepath.Join(root, "gateway")
 	if out, err := buildCmd.CombinedOutput(); err != nil {
 		t.Fatalf("build gateway: %v output=%s", err, string(out))
@@ -351,7 +351,7 @@ func TestHealthzReportsGatewayPIDOnHealthyAndDegradedStates(t *testing.T) {
 	_ = ln.Close()
 
 	gwCmd := exec.Command(gwBin, "--listen", addr, "--workspace-root", root, "--worker-bin", workerBinPath(t, root))
-	gwCmd.Env = append(os.Environ(), "PAYGUARD_ADMIN_TOKEN=healthz-pid-test-admin-token")
+	gwCmd.Env = append(os.Environ(), "KYNEX_ADMIN_TOKEN=healthz-pid-test-admin-token")
 	gwCmd.Stderr = io.Discard
 	if err := gwCmd.Start(); err != nil {
 		t.Fatalf("start gateway: %v", err)
@@ -433,8 +433,8 @@ func TestHealthzReportsGatewayPIDOnHealthyAndDegradedStates(t *testing.T) {
 
 func TestDuplicatePortBindFailsFastWithoutSpawningOrphanWorker(t *testing.T) {
 	root := findRepoRoot(t)
-	gwBin := filepath.Join(t.TempDir(), "payguard-gateway-port-conflict.exe")
-	buildCmd := exec.Command("go", "build", "-o", gwBin, "./cmd/payguard-gateway")
+	gwBin := filepath.Join(t.TempDir(), "kynex-gateway-port-conflict.exe")
+	buildCmd := exec.Command("go", "build", "-o", gwBin, "./cmd/kynex-gateway")
 	buildCmd.Dir = filepath.Join(root, "gateway")
 	if out, err := buildCmd.CombinedOutput(); err != nil {
 		t.Fatalf("build gateway: %v output=%s", err, string(out))
@@ -449,7 +449,7 @@ func TestDuplicatePortBindFailsFastWithoutSpawningOrphanWorker(t *testing.T) {
 
 	var stderrBuf strings.Builder
 	gwCmd := exec.Command(gwBin, "--listen", addr, "--workspace-root", root, "--worker-bin", workerBinPath(t, root))
-	gwCmd.Env = append(os.Environ(), "PAYGUARD_ADMIN_TOKEN=port-conflict-test-admin-token")
+	gwCmd.Env = append(os.Environ(), "KYNEX_ADMIN_TOKEN=port-conflict-test-admin-token")
 	gwCmd.Stderr = &stderrBuf
 
 	start := time.Now()

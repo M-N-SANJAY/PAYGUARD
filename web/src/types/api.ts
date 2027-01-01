@@ -1,4 +1,4 @@
-// Exact mirrors of PAYGUARD Go gateway DTOs (never includes admin-only or secret fields).
+// Exact mirrors of KYNEX Go gateway DTOs (never includes admin-only or secret fields).
 
 export interface ApiErrorBody {
   error_code: string;
@@ -113,6 +113,23 @@ export interface ApprovalView {
   voided_at?: string;
 }
 
+export interface AP2ArtifactRefView {
+  role: string;
+  media_type: string;
+  serialization: string;
+  sha256_hex: string;
+  sha256_b64url: string;
+  verification_result: string;
+}
+
+export interface PaymentLifecycleEventView {
+  sequence_number: number;
+  event_type: string;
+  occurred_at: string;
+  event_source: string;
+  details?: Record<string, unknown>;
+}
+
 export interface PaymentAttemptView {
   attempt_id: string;
   tx_id: string;
@@ -136,12 +153,29 @@ export interface PaymentAttemptView {
   state: string;
   reason_codes: string[];
   ap2_verified?: boolean;
+  ap2_flow_mode?: 'DIRECT' | 'AUTONOMOUS' | string;
+  ap2_verification_status?: string;
+  ap2_verification_errors?: string[];
+  ap2_transaction_id?: string;
+  ap2_closed_leaf_hash?: string;
+  ap2_context_id?: string;
+  ap2_task_id?: string;
+  payment_credential_ref?: string;
+  ap2_receipt_ref?: string;
+  ap2_receipt_status?: string;
+  ap2_receipt_format?: string;
+  ap2_receipt_sha256?: string;
+  ap2_artifacts?: AP2ArtifactRefView[];
+  capability_grant_id?: string;
   permit_id?: string;
   permit_state?: string;
   provider_ref?: string;
   capture_ref?: string;
+  provider_code?: string;
+  settlement_status?: string;
   provider_idempotency_key?: string;
   capture_idempotency_key?: string;
+  lifecycle_events?: PaymentLifecycleEventView[];
   created_at: string;
   updated_at: string;
 }

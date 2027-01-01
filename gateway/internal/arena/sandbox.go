@@ -26,16 +26,16 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/payguard/gateway/internal/audit"
-	"github.com/payguard/gateway/internal/auth"
-	"github.com/payguard/gateway/internal/crypto"
-	"github.com/payguard/gateway/internal/db"
-	"github.com/payguard/gateway/internal/provider"
-	"github.com/payguard/gateway/internal/recovery"
-	"github.com/payguard/gateway/internal/server"
-	"github.com/payguard/gateway/internal/tazama"
-	pgwebauthn "github.com/payguard/gateway/internal/webauthn"
-	"github.com/payguard/gateway/internal/worker"
+	"github.com/kynex/gateway/internal/audit"
+	"github.com/kynex/gateway/internal/auth"
+	"github.com/kynex/gateway/internal/crypto"
+	"github.com/kynex/gateway/internal/db"
+	"github.com/kynex/gateway/internal/provider"
+	"github.com/kynex/gateway/internal/recovery"
+	"github.com/kynex/gateway/internal/server"
+	"github.com/kynex/gateway/internal/tazama"
+	pgwebauthn "github.com/kynex/gateway/internal/webauthn"
+	"github.com/kynex/gateway/internal/worker"
 )
 
 const (
@@ -50,7 +50,7 @@ const (
 	defaultItemPrice = 50000 // INR 500.00 in paise
 )
 
-// Sandbox hosts a completely isolated PAYGUARD enforcement stack:
+// Sandbox hosts a completely isolated KYNEX enforcement stack:
 // ephemeral PostgreSQL cluster + least-privilege roles + persistent Rust worker +
 // Go HTTP gateway + simulated MockProvider + real NATS Tazama v4.0.0 harness +
 // independent audit checkpoint store & verifier.
@@ -121,7 +121,7 @@ func FindRepoRoot() (string, error) {
 			dir = parent
 		}
 	}
-	return "", fmt.Errorf("could not locate PAYGUARD repo root (db/migrations)")
+	return "", fmt.Errorf("could not locate KYNEX repo root (db/migrations)")
 }
 
 func findPGBin(name string) (string, bool) {
@@ -144,10 +144,10 @@ func findPGBin(name string) (string, bool) {
 
 func findWorkerBin(root string) (string, error) {
 	for _, rel := range []string{
-		filepath.Join("target", "debug", "payguard.exe"),
-		filepath.Join("target", "release", "payguard.exe"),
-		filepath.Join("target", "debug", "payguard"),
-		filepath.Join("target", "release", "payguard"),
+		filepath.Join("target", "debug", "kynex.exe"),
+		filepath.Join("target", "release", "kynex.exe"),
+		filepath.Join("target", "debug", "kynex"),
+		filepath.Join("target", "release", "kynex"),
 	} {
 		p := filepath.Join(root, rel)
 		if st, err := os.Stat(p); err == nil && !st.IsDir() {
@@ -155,16 +155,16 @@ func findWorkerBin(root string) (string, error) {
 		}
 	}
 	// Build if missing.
-	cmd := exec.Command("cargo", "build", "-p", "payguard-cli")
+	cmd := exec.Command("cargo", "build", "-p", "kynex-cli")
 	cmd.Dir = root
 	if out, err := cmd.CombinedOutput(); err != nil {
-		return "", fmt.Errorf("build payguard worker: %w\n%s", err, string(out))
+		return "", fmt.Errorf("build kynex worker: %w\n%s", err, string(out))
 	}
-	p := filepath.Join(root, "target", "debug", "payguard.exe")
+	p := filepath.Join(root, "target", "debug", "kynex.exe")
 	if _, err := os.Stat(p); err == nil {
 		return p, nil
 	}
-	return filepath.Join(root, "target", "debug", "payguard"), nil
+	return filepath.Join(root, "target", "debug", "kynex"), nil
 }
 
 func freePort() (int, error) {
@@ -176,9 +176,9 @@ func freePort() (int, error) {
 	return ln.Addr().(*net.TCPAddr).Port, nil
 }
 
-// StartSandbox creates a fully isolated PAYGUARD + Tazama v4.0.0 + PostgreSQL test sandbox.
+// StartSandbox creates a fully isolated KYNEX + Tazama v4.0.0 + PostgreSQL test sandbox.
 func StartSandbox(root string) (*Sandbox, error) {
-	tmpDir, err := os.MkdirTemp("", "payguard-arena-*")
+	tmpDir, err := os.MkdirTemp("", "kynex-arena-*")
 	if err != nil {
 		return nil, err
 	}
@@ -205,7 +205,7 @@ func StartSandbox(root string) (*Sandbox, error) {
 		return nil, err
 	}
 
-	initCmd := exec.Command(initdb, "-D", dataDir, "-U", "payguard_migrator", "--auth=trust", "--encoding=UTF8", "--locale=C")
+	initCmd := exec.Command(initdb, "-D", dataDir, "-U", "kynex_migrator", "--auth=trust", "--encoding=UTF8", "--locale=C")
 	if out, err := initCmd.CombinedOutput(); err != nil {
 		cleanup(nil)
 		return nil, fmt.Errorf("initdb failed: %w\n%s", err, string(out))
@@ -234,22 +234,22 @@ func StartSandbox(root string) (*Sandbox, error) {
 		PGDataDir:   dataDir,
 		PGCtl:       pgCtl,
 		PGPort:      port,
-		MigratorDSN: fmt.Sprintf("postgres://payguard_migrator@127.0.0.1:%d/payguard?sslmode=disable", port),
-		AppDSN:      fmt.Sprintf("postgres://payguard_app:%s@127.0.0.1:%d/payguard?sslmode=disable", arenaPGAppPW, port),
-		WriterDSN:   fmt.Sprintf("postgres://payguard_audit_writer:%s@127.0.0.1:%d/payguard?sslmode=disable", arenaPGWriterPW, port),
-		VerifierDSN: fmt.Sprintf("postgres://payguard_audit_verifier:%s@127.0.0.1:%d/payguard?sslmode=disable", arenaPGVerifPW, port),
+		MigratorDSN: fmt.Sprintf("postgres://kynex_migrator@127.0.0.1:%d/kynex?sslmode=disable", port),
+		AppDSN:      fmt.Sprintf("postgres://kynex_app:%s@127.0.0.1:%d/kynex?sslmode=disable", arenaPGAppPW, port),
+		WriterDSN:   fmt.Sprintf("postgres://kynex_audit_writer:%s@127.0.0.1:%d/kynex?sslmode=disable", arenaPGWriterPW, port),
+		VerifierDSN: fmt.Sprintf("postgres://kynex_audit_verifier:%s@127.0.0.1:%d/kynex?sslmode=disable", arenaPGVerifPW, port),
 		nowVal:      time.Now().UTC(),
 	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 
-	adminConn, err := pgx.Connect(ctx, fmt.Sprintf("postgres://payguard_migrator@127.0.0.1:%d/postgres?sslmode=disable", port))
+	adminConn, err := pgx.Connect(ctx, fmt.Sprintf("postgres://kynex_migrator@127.0.0.1:%d/postgres?sslmode=disable", port))
 	if err != nil {
 		cleanup(s)
 		return nil, err
 	}
-	_, err = adminConn.Exec(ctx, "CREATE DATABASE payguard")
+	_, err = adminConn.Exec(ctx, "CREATE DATABASE kynex")
 	_ = adminConn.Close(ctx)
 	if err != nil {
 		cleanup(s)
@@ -391,7 +391,7 @@ func (s *Sandbox) StartGateway() error {
 
 	waSvc, err := pgwebauthn.NewService(pgwebauthn.Config{
 		RPID:          "localhost",
-		RPDisplayName: "PAYGUARD",
+		RPDisplayName: "KYNEX",
 		RPOrigins:     []string{"http://localhost:5173"},
 		SessionTTL:    10 * time.Minute,
 		ChallengeTTL:  3 * time.Minute,
@@ -643,11 +643,11 @@ func (s *Sandbox) SignAgentHeaders(agentID, keyID string, priv ed25519.PrivateKe
 	payload := crypto.NewAgentHTTPSigPayload(agentID, keyID, tsUnix, nonce, method, path, ct, rawBody)
 	sig, _ := crypto.SignAgentHTTPRequest(priv, payload)
 	h := map[string]string{
-		"X-Payguard-Agent-Id":  agentID,
-		"X-Payguard-Key-Id":    keyID,
-		"X-Payguard-Timestamp": strconv.FormatInt(tsUnix, 10),
-		"X-Payguard-Nonce":     nonce,
-		"X-Payguard-Signature": sig,
+		"X-Kynex-Agent-Id":  agentID,
+		"X-Kynex-Key-Id":    keyID,
+		"X-Kynex-Timestamp": strconv.FormatInt(tsUnix, 10),
+		"X-Kynex-Nonce":     nonce,
+		"X-Kynex-Signature": sig,
 	}
 	if ct != "" {
 		h["Content-Type"] = ct

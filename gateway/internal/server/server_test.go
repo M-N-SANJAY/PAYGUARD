@@ -14,9 +14,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/payguard/gateway/internal/auth"
-	"github.com/payguard/gateway/internal/server"
-	"github.com/payguard/gateway/internal/worker"
+	"github.com/kynex/gateway/internal/auth"
+	"github.com/kynex/gateway/internal/server"
+	"github.com/kynex/gateway/internal/worker"
 )
 
 const testAdminToken = "test-admin-secret-token-phase2"
@@ -40,7 +40,7 @@ func findRepoRoot(t *testing.T) string {
 		}
 		parent := filepath.Dir(dir)
 		if parent == dir {
-			t.Fatalf("could not locate PAYGUARD repo root from %s", dir)
+			t.Fatalf("could not locate KYNEX repo root from %s", dir)
 		}
 		dir = parent
 	}
@@ -48,13 +48,13 @@ func findRepoRoot(t *testing.T) string {
 
 func workerBinPath(t *testing.T, root string) string {
 	t.Helper()
-	for _, name := range []string{"payguard.exe", "payguard"} {
+	for _, name := range []string{"kynex.exe", "kynex"} {
 		p := filepath.Join(root, "target", "debug", name)
 		if st, err := os.Stat(p); err == nil && !st.IsDir() {
 			return p
 		}
 	}
-	t.Fatalf("compiled payguard binary not found under %s/target/debug (run cargo build --workspace)", root)
+	t.Fatalf("compiled kynex binary not found under %s/target/debug (run cargo build --workspace)", root)
 	return ""
 }
 
@@ -226,7 +226,7 @@ func generateFreshAP2Bundle(t *testing.T, root, txID string, unitPricePaise uint
 	py := pythonBinPath(t, root)
 	script := fmt.Sprintf(`
 import json, time
-from payguard_ap2.fixtures import build_autonomous_ap2_bundle, default_concert_ticket_line_item
+from kynex_ap2.fixtures import build_autonomous_ap2_bundle, default_concert_ticket_line_item
 from ap2.sdk.utils import compute_sha256_b64url
 now = int(time.time())
 item = default_concert_ticket_line_item(quantity=%d, unit_price_minor=%d)

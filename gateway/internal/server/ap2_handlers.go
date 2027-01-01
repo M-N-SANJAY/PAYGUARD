@@ -9,11 +9,11 @@ import (
 	"net/http"
 	"strings"
 
-	"github.com/payguard/gateway/internal/auth"
-	"github.com/payguard/gateway/internal/db"
-	"github.com/payguard/gateway/internal/lifecycle"
-	"github.com/payguard/gateway/internal/provider"
-	"github.com/payguard/gateway/internal/worker"
+	"github.com/kynex/gateway/internal/auth"
+	"github.com/kynex/gateway/internal/db"
+	"github.com/kynex/gateway/internal/lifecycle"
+	"github.com/kynex/gateway/internal/provider"
+	"github.com/kynex/gateway/internal/worker"
 )
 
 // ap2CorrelationDTO carries strictly non-secret correlation metadata from the AP2 commerce flow.
@@ -240,6 +240,10 @@ func (s *Server) handleExecuteAP2Payment(w http.ResponseWriter, r *http.Request)
 		}
 	}
 
+	if res.AttemptID != "" && !res.IsReplay {
+		s.notifyPaymentUpdated(req.TxID)
+	}
+
 	// Handle explicit overrides (capability denied, duplicate/mismatch, cancelled resume, awaiting approval).
 	if res.DecisionOverride != "" {
 		state := lifecycle.AttemptBlocked
@@ -377,7 +381,7 @@ func (s *Server) handleExecuteAP2Payment(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
-	// ALLOW outcome: execute through PAYGUARD's existing two-step durable dispatch + capture pipeline.
+	// ALLOW outcome: execute through KYNEX's existing two-step durable dispatch + capture pipeline.
 	p := rustResp.Permit
 	pSummary := &permitSummary{
 		PermitID:              p.PermitID,
@@ -404,6 +408,7 @@ func (s *Server) handleExecuteAP2Payment(w http.ResponseWriter, r *http.Request)
 		writeBlockedError(w, http.StatusServiceUnavailable, "DATABASE_UNAVAILABLE", "database unavailable before dispatch; zero provider calls")
 		return
 	}
+	s.notifyPaymentUpdated(rustResp.TxID)
 	if !prep.Allowed {
 		pSummary.Status = prep.PermitState
 		writeJSON(w, http.StatusOK, ap2ExecuteResponseDTO{
@@ -440,6 +445,7 @@ func (s *Server) handleExecuteAP2Payment(w http.ResponseWriter, r *http.Request)
 	outcome, settlement, permitState, _, recErr := pg.RecordDispatchOutcomeTx(r.Context(), prep, provRes, callErr, s.nowFn())
 	if recErr != nil {
 		s.emitPostPaymentFeedback(r.Context(), prep.AttemptID, prep.TxID, prep.Currency, "UNKNOWN")
+		s.notifyPaymentUpdated(prep.TxID)
 		writeJSON(w, http.StatusServiceUnavailable, ap2ExecuteResponseDTO{
 			TxID:                   prep.TxID,
 			AttemptID:              prep.AttemptID,
@@ -476,6 +482,7 @@ func (s *Server) handleExecuteAP2Payment(w http.ResponseWriter, r *http.Request)
 		outState = lifecycle.AttemptUnknown
 		s.emitPostPaymentFeedback(r.Context(), prep.AttemptID, prep.TxID, prep.Currency, "UNKNOWN")
 	}
+	s.notifyPaymentUpdated(prep.TxID)
 
 	outResp := ap2ExecuteResponseDTO{
 		TxID:                   prep.TxID,
@@ -503,6 +510,9 @@ func (s *Server) handleExecuteAP2Payment(w http.ResponseWriter, r *http.Request)
 	// Optional auto-capture (default true for human-present AP2 card completion).
 	if outcome == "PROVIDER_AUTHORIZED" && autoCapture {
 		capPrep, capPrepErr := pg.PrepareCaptureTx(r.Context(), prep.TxID, authAgentID, s.nowFn(), s.worker.VerifyPermit)
+		if capPrepErr == nil {
+			s.notifyPaymentUpdated(prep.TxID)
+		}
 		if capPrepErr == nil && capPrep.Allowed {
 			capRes, capCallErr := s.provider.Capture(r.Context(), provider.CaptureRequest{
 				IdempotencyKey: capPrep.CaptureIdempotencyKey,
@@ -518,6 +528,7 @@ func (s *Server) handleExecuteAP2Payment(w http.ResponseWriter, r *http.Request)
 				outResp.State = lifecycle.AttemptUnknown
 				outResp.SettlementStatus = "UNKNOWN_IN_DOUBT"
 				s.emitPostPaymentFeedback(r.Context(), capPrep.AttemptID, capPrep.TxID, capPrep.Currency, "UNKNOWN")
+				s.notifyPaymentUpdated(capPrep.TxID)
 			} else {
 				pSummary.Status = capPmtState
 				outResp.CaptureRef = capRes.CaptureRef
@@ -536,6 +547,7 @@ func (s *Server) handleExecuteAP2Payment(w http.ResponseWriter, r *http.Request)
 					outResp.State = lifecycle.AttemptUnknown
 					s.emitPostPaymentFeedback(r.Context(), capPrep.AttemptID, capPrep.TxID, capPrep.Currency, "UNKNOWN")
 				}
+				s.notifyPaymentUpdated(capPrep.TxID)
 			}
 		}
 	}
@@ -619,7 +631,7 @@ func (s *Server) handleRecordAP2Receipt(w http.ResponseWriter, r *http.Request) 
 
 	// Refuse fabricating a Success receipt for a non-succeeded/non-authorized attempt.
 	if req.Status == "Success" && att.State != lifecycle.AttemptSucceeded && att.State != lifecycle.AttemptProviderAuthorized {
-		writeError(w, http.StatusConflict, "INVALID_RECEIPT_FOR_STATE", "cannot record a Success AP2 receipt for a transaction that was not authorized/captured by PAYGUARD")
+		writeError(w, http.StatusConflict, "INVALID_RECEIPT_FOR_STATE", "cannot record a Success AP2 receipt for a transaction that was not authorized/captured by KYNEX")
 		return
 	}
 
@@ -668,6 +680,7 @@ func (s *Server) handleRecordAP2Receipt(w http.ResponseWriter, r *http.Request) 
 		writeError(w, http.StatusServiceUnavailable, "DATABASE_UNAVAILABLE", "failed to persist AP2 receipt event")
 		return
 	}
+	s.notifyPaymentUpdated(att.TxID)
 
 	writeJSON(w, http.StatusCreated, map[string]any{
 		"recorded":           true,

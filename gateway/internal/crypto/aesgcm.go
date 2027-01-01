@@ -9,8 +9,8 @@ import (
 )
 
 const (
-	AESGCMEnvelopeVersionV1 = "payguard.aes256gcm.v1"
-	AADFormatVersionV1      = "payguard.aad.v1"
+	AESGCMEnvelopeVersionV1 = "kynex.aes256gcm.v1"
+	AADFormatVersionV1      = "kynex.aad.v1"
 	aesGCMNonceLen          = 12
 	aesGCMTagLen            = 16
 )

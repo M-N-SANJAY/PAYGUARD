@@ -1,17 +1,17 @@
 -- 0004_batch2_enforcement_integrity.down.sql
 
 REVOKE UPDATE (approval_hmac, approval_key_id, approved_by_user_id, approved_by_session_id, approved_at)
-    ON mission_versions FROM payguard_app;
+    ON mission_versions FROM kynex_app;
 
-REVOKE ALL ON FUNCTION payguard_append_audit_event_v2(
+REVOKE ALL ON FUNCTION kynex_append_audit_event_v2(
     BIGINT, UUID, VARCHAR, VARCHAR, VARCHAR, VARCHAR, UUID, TIMESTAMPTZ, BYTEA, JSONB, TEXT[], BYTEA, BYTEA
-) FROM PUBLIC, payguard_app, payguard_audit_writer, payguard_audit_verifier;
-REVOKE ALL ON FUNCTION payguard_lock_audit_head() FROM PUBLIC, payguard_app, payguard_audit_writer, payguard_audit_verifier;
+) FROM PUBLIC, kynex_app, kynex_audit_writer, kynex_audit_verifier;
+REVOKE ALL ON FUNCTION kynex_lock_audit_head() FROM PUBLIC, kynex_app, kynex_audit_writer, kynex_audit_verifier;
 
-DROP FUNCTION IF EXISTS payguard_append_audit_event_v2(
+DROP FUNCTION IF EXISTS kynex_append_audit_event_v2(
     BIGINT, UUID, VARCHAR, VARCHAR, VARCHAR, VARCHAR, UUID, TIMESTAMPTZ, BYTEA, JSONB, TEXT[], BYTEA, BYTEA
 );
-DROP FUNCTION IF EXISTS payguard_lock_audit_head();
+DROP FUNCTION IF EXISTS kynex_lock_audit_head();
 
 DROP TRIGGER IF EXISTS trg_audit_chain_state_no_delete ON audit_chain_state;
 DROP FUNCTION IF EXISTS prevent_audit_chain_state_delete();

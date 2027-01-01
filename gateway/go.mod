@@ -1,4 +1,4 @@
-module github.com/payguard/gateway
+module github.com/kynex/gateway
 
 go 1.27.0
 

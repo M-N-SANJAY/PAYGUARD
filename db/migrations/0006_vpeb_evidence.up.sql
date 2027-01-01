@@ -13,7 +13,7 @@ CREATE TABLE payment_evidence_snapshots (
     mission_version BIGINT NOT NULL,
     agent_id VARCHAR(64) NOT NULL,
     merchant_id VARCHAR(64) NOT NULL,
-    schema_version VARCHAR(32) NOT NULL DEFAULT 'payguard.vpeb.v1',
+    schema_version VARCHAR(32) NOT NULL DEFAULT 'kynex.vpeb.v1',
     snapshot_json JSONB NOT NULL,
     canonical_snapshot_bytes BYTEA NOT NULL,
     snapshot_sha256 BYTEA NOT NULL CHECK (octet_length(snapshot_sha256) = 32),
@@ -72,7 +72,7 @@ CREATE TRIGGER trg_payment_evidence_events_immutable
 
 -- Strict least-privilege grants
 REVOKE ALL ON TABLE payment_evidence_snapshots, payment_evidence_events
-    FROM PUBLIC, payguard_app, payguard_audit_writer, payguard_audit_verifier;
+    FROM PUBLIC, kynex_app, kynex_audit_writer, kynex_audit_verifier;
 
-GRANT SELECT, INSERT ON payment_evidence_snapshots, payment_evidence_events TO payguard_app;
-GRANT SELECT ON payment_evidence_snapshots, payment_evidence_events TO payguard_audit_verifier;
+GRANT SELECT, INSERT ON payment_evidence_snapshots, payment_evidence_events TO kynex_app;
+GRANT SELECT ON payment_evidence_snapshots, payment_evidence_events TO kynex_audit_verifier;

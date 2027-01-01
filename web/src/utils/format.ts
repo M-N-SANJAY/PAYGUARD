@@ -30,6 +30,26 @@ export function formatShortTimeIST(iso?: string): string {
   }).format(d);
 }
 
+export function formatIsoDateIST(iso?: string): string {
+  if (!iso) return '';
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return iso.slice(0, 10);
+  return new Intl.DateTimeFormat('en-CA', {
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    timeZone: 'Asia/Kolkata',
+  }).format(d);
+}
+
+export function todayIsoDateIST(): string {
+  return formatIsoDateIST(new Date().toISOString());
+}
+
+export function daysAgoIsoDateIST(days: number): string {
+  return formatIsoDateIST(new Date(Date.now() - days * 86400 * 1000).toISOString());
+}
+
 export function formatDateOnly(iso?: string): string {
   if (!iso) return '—';
   const d = new Date(iso);
@@ -63,6 +83,12 @@ export function reasonCodeToPlainLanguage(code: string): string {
     CAPABILITY_REVOKED: 'Assistant payment permission was revoked.',
     HIDDEN_FEE_DETECTED: 'Undisclosed fee detected at checkout.',
     VELOCITY_EXCEEDED: 'Too many payment requests in the configured time window.',
+    FIRST_TIME_MERCHANT_APPROVAL_REQUIRED: 'First payment to this merchant under this Mission requires your one-time approval.',
+    PAYMENT_CANCELLED_BY_USER: 'This payment was cancelled by you during step-up review.',
+    AWAITING_USER_APPROVAL: 'Paused awaiting your one-time approval before authorization can resume.',
+    AP2_SIGNATURE_INVALID: 'Signed AP2 mandate signature verification failed.',
+    MERCHANT_CHECKOUT_SIGNATURE_INVALID: 'Merchant checkout JWT signature verification failed.',
+    CHECKOUT_HASH_MISMATCH: 'Checkout hash did not match the signed AP2 mandate.',
     TAZAMA_UNAVAILABLE: 'External risk screening was unavailable; payment failed closed.',
     TAZAMA_TIMEOUT: 'External risk screening timed out; payment failed closed.',
     TAZAMA_MALFORMED_RESULT: 'External risk response could not be validated; payment failed closed.',
@@ -112,7 +138,7 @@ export function buildPermitLifecycle(input: {
     {
       key: 'Issued',
       label: 'Issued',
-      description: 'PAYGUARD evaluated the request and issued a single-use permit.',
+      description: 'KYNEX evaluated the request and issued a single-use permit.',
       status: stageStatus(isIssued, true, isHardBlocked),
       timestamp: isIssued ? ts.Issued : undefined,
       note: isHardBlocked ? 'Blocked before permit issuance' : undefined,
@@ -167,6 +193,26 @@ export function mapPaymentAttemptToActivity(att: PaymentAttemptView): ActivityRe
   const ap2Status =
     att.ap2_verified === true ? 'VERIFIED' : att.ap2_verified === false ? 'FAILED' : 'NOT_PRESENT';
 
+  const eventTimestamps: Partial<Record<PermitStageKey, string>> = {};
+  for (const ev of att.lifecycle_events ?? []) {
+    switch (ev.event_type) {
+      case 'PERMIT_ISSUED':
+        eventTimestamps.Issued = ev.occurred_at;
+        break;
+      case 'SENT_TO_PROVIDER':
+        eventTimestamps.SentToProvider = ev.occurred_at;
+        break;
+      case 'AUTHORIZED_AT_PROVIDER':
+        eventTimestamps.AuthorizedAtProvider = ev.occurred_at;
+        break;
+      case 'CAPTURED':
+        eventTimestamps.Captured = ev.occurred_at;
+        break;
+      default:
+        break;
+    }
+  }
+
   return {
     tx_id: att.tx_id,
     reference: att.tx_id,
@@ -191,15 +237,34 @@ export function mapPaymentAttemptToActivity(att: PaymentAttemptView): ActivityRe
     permit_state: att.permit_state,
     provider_ref: att.provider_ref,
     capture_ref: att.capture_ref,
+    provider_code: att.provider_code,
+    settlement_status: att.settlement_status,
+    capability_grant_id: att.capability_grant_id,
     allow_step_up_approval: d === 'ASK_USER' && outcome === 'awaiting' && Boolean(att.checkout_hash),
     provider_confirmed_no_debit: d === 'BLOCK' || s === 'ABORTED',
     summary: firstReason,
     reason_codes: att.reason_codes ?? [],
     ap2_status: ap2Status,
+    ap2_flow_mode: att.ap2_flow_mode,
+    ap2_verification_status: att.ap2_verification_status,
+    ap2_verification_errors: att.ap2_verification_errors,
+    ap2_transaction_id: att.ap2_transaction_id,
+    ap2_closed_leaf_hash: att.ap2_closed_leaf_hash,
+    ap2_context_id: att.ap2_context_id,
+    ap2_task_id: att.ap2_task_id,
+    payment_credential_ref: att.payment_credential_ref,
+    ap2_receipt_ref: att.ap2_receipt_ref,
+    ap2_receipt_status: att.ap2_receipt_status,
+    ap2_receipt_format: att.ap2_receipt_format,
+    ap2_receipt_sha256: att.ap2_receipt_sha256,
+    ap2_artifacts: att.ap2_artifacts,
+    lifecycle_events: att.lifecycle_events,
     timestamp_iso: att.created_at,
     permit_timestamps: {
-      Issued: att.permit_id ? att.created_at : undefined,
-      Captured: ['SUCCEEDED', 'CAPTURED', 'SETTLED'].includes(s) ? att.updated_at : undefined,
+      Issued: eventTimestamps.Issued ?? (att.permit_id ? att.created_at : undefined),
+      SentToProvider: eventTimestamps.SentToProvider,
+      AuthorizedAtProvider: eventTimestamps.AuthorizedAtProvider,
+      Captured: eventTimestamps.Captured ?? (['SUCCEEDED', 'CAPTURED', 'SETTLED'].includes(s) ? att.updated_at : undefined),
     },
     is_fixture: false,
   };

@@ -9,24 +9,22 @@ import { StatusBadge } from '../components/ui/StatusBadge';
 import { EmptyState, ErrorBanner } from '../components/ui/Feedback';
 import { ExportEvidenceModal } from '../components/activity/ExportEvidenceModal';
 import { formatMinorAmount } from '../utils/money';
-import { formatShortTimeIST, mapPaymentAttemptToActivity } from '../utils/format';
+import { formatIsoDateIST, formatShortTimeIST, mapPaymentAttemptToActivity, daysAgoIsoDateIST, todayIsoDateIST } from '../utils/format';
 import { cn } from '../utils/cn';
 
-function todayIsoDate(): string {
-  return new Date().toISOString().slice(0, 10);
-}
-
-function daysAgoIsoDate(days: number): string {
-  return new Date(Date.now() - days * 86400 * 1000).toISOString().slice(0, 10);
-}
+const LIVE_SYNC_META = {
+  connected: { label: 'Live', dotClass: 'bg-restrained-teal', textClass: 'text-on-surface-variant' },
+  reconnecting: { label: 'Reconnecting', dotClass: 'bg-warning animate-pulse', textClass: 'text-on-warning-container' },
+  disconnected: { label: 'Disconnected', dotClass: 'bg-outline', textClass: 'text-on-surface-variant' },
+} as const;
 
 export const ActivityPage: React.FC = () => {
-  const { activity, mode, isAuthenticated, addLookedUpActivity } = useApp();
+  const { activity, mode, liveSyncStatus, isAuthenticated, addLookedUpActivity } = useApp();
   const navigate = useNavigate();
 
   const [search, setSearch] = useState('');
-  const [fromDate, setFromDate] = useState(daysAgoIsoDate(30));
-  const [toDate, setToDate] = useState(todayIsoDate());
+  const [fromDate, setFromDate] = useState(() => daysAgoIsoDateIST(30));
+  const [toDate, setToDate] = useState(() => todayIsoDateIST());
   const [merchantFilter, setMerchantFilter] = useState('all');
   const [assistantFilter, setAssistantFilter] = useState('all');
   const [outcomeFilter, setOutcomeFilter] = useState('all');
@@ -54,9 +52,10 @@ export const ActivityPage: React.FC = () => {
       if (merchantFilter !== 'all' && r.merchant_name !== merchantFilter) return false;
       if (assistantFilter !== 'all' && r.agent_name !== assistantFilter) return false;
       if (outcomeFilter !== 'all' && r.outcome !== outcomeFilter) return false;
-      const d = r.timestamp_iso.slice(0, 10);
+      const d = formatIsoDateIST(r.timestamp_iso);
+      const effectiveTo = toDate && toDate < todayIsoDateIST() ? toDate : (toDate ? todayIsoDateIST() : '');
       if (fromDate && d < fromDate) return false;
-      if (toDate && d > toDate) return false;
+      if (effectiveTo && d > effectiveTo) return false;
       return true;
     });
   }, [activity, search, merchantFilter, assistantFilter, outcomeFilter, fromDate, toDate]);
@@ -85,10 +84,25 @@ export const ActivityPage: React.FC = () => {
         title="Activity"
         description="Recorded AI-initiated payment attempts across your Missions and assistants."
         actions={
-          <Button variant="secondary" onClick={() => setExportOpen(true)}>
-            <Download className="w-4 h-4 text-primary" aria-hidden="true" />
-            <span>Export Activity</span>
-          </Button>
+          <div className="flex items-center gap-space-3">
+            {mode === 'live' && (
+              <span
+                role="status"
+                aria-label={`Live activity status: ${LIVE_SYNC_META[liveSyncStatus].label}`}
+                className={cn(
+                  'inline-flex items-center gap-1.5 px-space-2.5 py-space-1 rounded-sm border border-outline-variant bg-surface-container font-mono text-mono-sm',
+                  LIVE_SYNC_META[liveSyncStatus].textClass,
+                )}
+              >
+                <span className={cn('w-2 h-2 rounded-full', LIVE_SYNC_META[liveSyncStatus].dotClass)} aria-hidden="true" />
+                <span>{LIVE_SYNC_META[liveSyncStatus].label}</span>
+              </span>
+            )}
+            <Button variant="secondary" onClick={() => setExportOpen(true)}>
+              <Download className="w-4 h-4 text-primary" aria-hidden="true" />
+              <span>Export Activity</span>
+            </Button>
+          </div>
         }
       />
 
@@ -231,6 +245,12 @@ export const ActivityPage: React.FC = () => {
                       <div className="min-w-0">
                         <div className="flex items-center gap-space-2 flex-wrap">
                           <p className="font-title text-title-md text-on-surface">{r.merchant_name}</p>
+                          {r.ap2_flow_mode === 'DIRECT' && (
+                            <StatusBadge tone="neutral">AP2 HP</StatusBadge>
+                          )}
+                          {r.ap2_flow_mode === 'AUTONOMOUS' && (
+                            <StatusBadge tone="neutral">AP2 HNP</StatusBadge>
+                          )}
                           {r.ap2_status === 'VERIFIED' && (
                             <StatusBadge tone="teal">AP2 Verified</StatusBadge>
                           )}

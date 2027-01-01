@@ -6,11 +6,11 @@ import (
 )
 
 const (
-	SchemaVersion        = "payguard.vpeb.v1"
-	PolicyRulesetVersion = "payguard.rules.v1"
+	SchemaVersion        = "kynex.vpeb.v1"
+	PolicyRulesetVersion = "kynex.rules.v1"
 	AP2SpecVersion       = "v0.2"
 	AP2SpecCommit        = "e1ea56db72a6385bce3e5c1112b3a56ce60acb43"
-	AP2ContractVersion   = "payguard.ap2.v1"
+	AP2ContractVersion   = "kynex.ap2.v1"
 	GenesisEventHashHex  = "0000000000000000000000000000000000000000000000000000000000000000"
 
 	CompletenessComplete = "COMPLETE"
@@ -23,7 +23,7 @@ const (
 	DefaultConsentNote = "Recorded application approval event; not cryptographic proof of non-repudiable user consent."
 )
 
-// Bundle is the top-level payguard.vpeb.v1 export document.
+// Bundle is the top-level kynex.vpeb.v1 export document.
 type Bundle struct {
 	SchemaVersion string            `json:"schema_version"`
 	BundleID      string            `json:"bundle_id"`

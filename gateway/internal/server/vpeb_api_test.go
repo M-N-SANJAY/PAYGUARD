@@ -19,11 +19,11 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/payguard/gateway/internal/auth"
-	"github.com/payguard/gateway/internal/crypto"
-	"github.com/payguard/gateway/internal/evidence"
-	"github.com/payguard/gateway/internal/server"
-	pgwebauthn "github.com/payguard/gateway/internal/webauthn"
+	"github.com/kynex/gateway/internal/auth"
+	"github.com/kynex/gateway/internal/crypto"
+	"github.com/kynex/gateway/internal/evidence"
+	"github.com/kynex/gateway/internal/server"
+	pgwebauthn "github.com/kynex/gateway/internal/webauthn"
 )
 
 func createTestSessionToken(t *testing.T, store auth.Backend, username, displayName string, now time.Time) (userID, token string) {
@@ -146,7 +146,7 @@ func TestVPEBEvidenceAPIAuthOwnershipFormatsAndPartial(t *testing.T) {
 	user1ID, user1Tok := createTestSessionToken(t, store, "alice", "Alice", now)
 	user2ID, user2Tok := createTestSessionToken(t, store, "bob", "Bob", now)
 
-	jPath := filepath.Join(t.TempDir(), "audit", "payguard_evidence.ndjson")
+	jPath := filepath.Join(t.TempDir(), "audit", "kynex_evidence.ndjson")
 	journal, err := evidence.OpenFileJournalStore(jPath)
 	if err != nil {
 		t.Fatal(err)
@@ -265,7 +265,7 @@ func TestVPEBEvidenceAPIAuthOwnershipFormatsAndPartial(t *testing.T) {
 	km := makeTestKM(t)
 	waSvc, err := pgwebauthn.NewService(pgwebauthn.Config{
 		RPID:          "localhost",
-		RPDisplayName: "PAYGUARD",
+		RPDisplayName: "KYNEX",
 		RPOrigins:     []string{"http://localhost:5173"},
 		SessionTTL:    10 * time.Minute,
 		ChallengeTTL:  3 * time.Minute,
@@ -273,6 +273,7 @@ func TestVPEBEvidenceAPIAuthOwnershipFormatsAndPartial(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	waSvc.SetNowFunc(func() time.Time { return now })
 	srv, err := server.NewWithOptions(store, nil, nil, server.Options{
 		KeyManager:      km,
 		WebAuthn:        waSvc,
@@ -324,11 +325,11 @@ func TestVPEBEvidenceAPIAuthOwnershipFormatsAndPartial(t *testing.T) {
 	if ct := rBlk.Header.Get("Content-Type"); !strings.HasPrefix(ct, "application/json") {
 		t.Fatalf("expected application/json, got %s", ct)
 	}
-	if rBlk.Header.Get("X-Payguard-Completeness-Summary") != "COMPLETE" {
-		t.Fatalf("blocked tx should have COMPLETE evidence, got %s", rBlk.Header.Get("X-Payguard-Completeness-Summary"))
+	if rBlk.Header.Get("X-Kynex-Completeness-Summary") != "COMPLETE" {
+		t.Fatalf("blocked tx should have COMPLETE evidence, got %s", rBlk.Header.Get("X-Kynex-Completeness-Summary"))
 	}
-	if rBlk.Header.Get("X-Payguard-Signing-Status") != "HASH_ONLY" {
-		t.Fatalf("expected HASH_ONLY signing status, got %s", rBlk.Header.Get("X-Payguard-Signing-Status"))
+	if rBlk.Header.Get("X-Kynex-Signing-Status") != "HASH_ONLY" {
+		t.Fatalf("expected HASH_ONLY signing status, got %s", rBlk.Header.Get("X-Kynex-Signing-Status"))
 	}
 	var blkBody bytes.Buffer
 	_, _ = blkBody.ReadFrom(rBlk.Body)
@@ -345,13 +346,13 @@ func TestVPEBEvidenceAPIAuthOwnershipFormatsAndPartial(t *testing.T) {
 	if rPart.StatusCode != http.StatusOK {
 		t.Fatalf("expected 200 for partial permit, got %d", rPart.StatusCode)
 	}
-	if rPart.Header.Get("X-Payguard-Completeness-Summary") != "PARTIAL" {
-		t.Fatalf("expected PARTIAL completeness, got %s", rPart.Header.Get("X-Payguard-Completeness-Summary"))
+	if rPart.Header.Get("X-Kynex-Completeness-Summary") != "PARTIAL" {
+		t.Fatalf("expected PARTIAL completeness, got %s", rPart.Header.Get("X-Kynex-Completeness-Summary"))
 	}
-	if !strings.Contains(rPart.Header.Get("X-Payguard-Missing-Categories"), "AP2_RECEIPT") {
-		t.Fatalf("expected AP2_RECEIPT in missing categories, got %q", rPart.Header.Get("X-Payguard-Missing-Categories"))
+	if !strings.Contains(rPart.Header.Get("X-Kynex-Missing-Categories"), "AP2_RECEIPT") {
+		t.Fatalf("expected AP2_RECEIPT in missing categories, got %q", rPart.Header.Get("X-Kynex-Missing-Categories"))
 	}
-	if !strings.Contains(rPart.Header.Get("Content-Disposition"), "PAYGUARD_EVIDENCE_"+pidPart+".json") {
+	if !strings.Contains(rPart.Header.Get("Content-Disposition"), "KYNEX_EVIDENCE_"+pidPart+".json") {
 		t.Fatalf("unexpected Content-Disposition: %s", rPart.Header.Get("Content-Disposition"))
 	}
 
@@ -364,10 +365,10 @@ func TestVPEBEvidenceAPIAuthOwnershipFormatsAndPartial(t *testing.T) {
 	if ct := rBulk.Header.Get("Content-Type"); !strings.HasPrefix(ct, "application/x-ndjson") {
 		t.Fatalf("expected application/x-ndjson, got %s", ct)
 	}
-	if rBulk.Header.Get("X-Payguard-Record-Count") != "3" {
-		t.Fatalf("expected 3 Alice records, got %s", rBulk.Header.Get("X-Payguard-Record-Count"))
+	if rBulk.Header.Get("X-Kynex-Record-Count") != "3" {
+		t.Fatalf("expected 3 Alice records, got %s", rBulk.Header.Get("X-Kynex-Record-Count"))
 	}
-	if !strings.Contains(rBulk.Header.Get("Content-Disposition"), "PAYGUARD_EVIDENCE_20261201_20261231.ndjson") {
+	if !strings.Contains(rBulk.Header.Get("Content-Disposition"), "KYNEX_EVIDENCE_20261201_20261231.ndjson") {
 		t.Fatalf("unexpected bulk filename header: %s", rBulk.Header.Get("Content-Disposition"))
 	}
 	var bulkBuf bytes.Buffer
@@ -494,7 +495,7 @@ func TestVPEBDurablePostgresFullLifecycleAndImmutability(t *testing.T) {
 	if code != http.StatusOK {
 		t.Fatalf("GET permit evidence failed (%d): %s", code, string(singleBytes))
 	}
-	if !strings.Contains(hdr.Get("Content-Disposition"), "PAYGUARD_EVIDENCE_"+permitID+".json") {
+	if !strings.Contains(hdr.Get("Content-Disposition"), "KYNEX_EVIDENCE_"+permitID+".json") {
 		t.Fatalf("bad Content-Disposition: %s", hdr.Get("Content-Disposition"))
 	}
 	if strings.Contains(string(singleBytes), "hmac_tag_hex") {
@@ -543,11 +544,11 @@ func TestVPEBDurablePostgresFullLifecycleAndImmutability(t *testing.T) {
 	if !strings.HasPrefix(hdrBulk.Get("Content-Type"), "application/x-ndjson") {
 		t.Fatalf("expected application/x-ndjson, got %s", hdrBulk.Get("Content-Type"))
 	}
-	if hdrBulk.Get("X-Payguard-Record-Count") != "2" {
-		t.Fatalf("expected 2 records, got %s", hdrBulk.Get("X-Payguard-Record-Count"))
+	if hdrBulk.Get("X-Kynex-Record-Count") != "2" {
+		t.Fatalf("expected 2 records, got %s", hdrBulk.Get("X-Kynex-Record-Count"))
 	}
 
-	// 7. Cross-language verification: Go-generated JSON & NDJSON verified by Rust CLI `payguard evidence verify`!
+	// 7. Cross-language verification: Go-generated JSON & NDJSON verified by Rust CLI `kynex evidence verify`!
 	tmpDir := t.TempDir()
 	jsonPath := filepath.Join(tmpDir, "single.json")
 	ndjsonPath := filepath.Join(tmpDir, "bulk.ndjson")

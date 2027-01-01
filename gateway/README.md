@@ -1,8 +1,8 @@
-# PAYGUARD Phase 2 — Agent Registration & Payment Interception Gateway
+# KYNEX Phase 2 — Agent Registration & Payment Interception Gateway
 
 > **Status**: Prototype-only local integration (in-memory state, simulated payment provider, no real payment rails or production security certification).
 
-`gateway/` is a Go standard-library HTTP API gateway (zero external dependencies) that sits in front of a single **persistent** Rust authorization worker (`payguard worker`):
+`gateway/` is a Go standard-library HTTP API gateway (zero external dependencies) that sits in front of a single **persistent** Rust authorization worker (`kynex worker`):
 
 ```text
 AI Agent (untrusted)
@@ -13,14 +13,14 @@ Go API Gateway (gateway/)
     │  - Admin-only registration / capability grant / revoke
     │  - Strict JSON schema (blocks time & permit injection)
     │  - Mission-bound `payments:create` capability gate
-    │  NDJSON stdin/stdout (contract: payguard.worker.v1)
+    │  NDJSON stdin/stdout (contract: kynex.worker.v1)
     ▼
-Persistent Rust Authorization Worker (`payguard worker`)
+Persistent Rust Authorization Worker (`kynex worker`)
     │  - Single live `AuthorizationEngine` instance
     │  - Independent Rust HMAC agent authentication
     │  - Budgets, idempotency, velocity, AP2 single-use state
     │  - Fresh `trusted_system_unix_ts()` per call
-    ├──► Python AP2 Verification Adapter (`payguard_ap2`)
+    ├──► Python AP2 Verification Adapter (`kynex_ap2`)
     └──► Simulated Payment Provider (test-only; never called by Go)
 ```
 
@@ -42,9 +42,9 @@ Persistent Rust Authorization Worker (`payguard worker`)
 - **Independent Rust Authentication**: Go resolves the agent ID from the bearer token and forwards the credential to the persistent Rust worker, which independently verifies it via HMAC inside `AgentRegistry`. Go never sends `authenticated=true`.
 - **No Raw Credential Storage or Logging**: Raw admin and agent tokens are hashed (`SHA-256` in Go, HMAC-SHA256 in Rust) and never logged.
 
-## Persistent Rust Worker Protocol (`payguard.worker.v1`)
+## Persistent Rust Worker Protocol (`kynex.worker.v1`)
 
-Transport: newline-delimited JSON over `stdin`/`stdout` (`payguard worker --provider-mode approve|decline|timeout --workspace-root <path>`).
+Transport: newline-delimited JSON over `stdin`/`stdout` (`kynex worker --provider-mode approve|decline|timeout --workspace-root <path>`).
 
 Supported operations: `health`, `register_agent`, `authorize`, `dispatch`, `inspect_mission`.
 - `stdout` contains strictly one compact JSON response per line.
@@ -54,17 +54,17 @@ Supported operations: `health`, `register_agent`, `authorize`, `dispatch`, `insp
 
 ## Configuration Variables
 
-- `PAYGUARD_ADMIN_TOKEN` — required non-empty admin bearer token (never logged; `start-payguard.ps1` generates an ephemeral token if unset).
-- `PAYGUARD_LISTEN_ADDR` — HTTP bind address, defaults strictly to `127.0.0.1:8080`. External binds warn and are refused unless `PAYGUARD_ALLOW_EXTERNAL_BIND=true`. (Legacy `PAYGUARD_GATEWAY_ADDR` is also accepted as a fallback.)
-- `PAYGUARD_WORKER_BIN` — optional path to `payguard.exe`; auto-discovers a sibling binary next to `payguard-gateway.exe` first.
-- `PAYGUARD_TRUSTED_MERCHANTS_FILE` — optional path to `trusted_merchants.json` (defaults to `<workspace_root>/config/trusted_merchants.json`, then `packaging/config/trusted_merchants.json`). Contains only public EC P-256 JWKs; private key field `"d"` is rejected at startup.
-- `PAYGUARD_PYTHON_BIN` — optional path to Python executable for AP2 verification. Non-AP2 transactions work without Python; AP2 requests fail closed if unavailable.
-- `PAYGUARD_PROVIDER_MODE` — `approve` (default), `decline`, or `timeout`.
-- `PAYGUARD_SHUTDOWN_TIMEOUT` — bounded graceful shutdown timeout (default `5s`).
+- `KYNEX_ADMIN_TOKEN` — required non-empty admin bearer token (never logged; `start-kynex.ps1` generates an ephemeral token if unset).
+- `KYNEX_LISTEN_ADDR` — HTTP bind address, defaults strictly to `127.0.0.1:8080`. External binds warn and are refused unless `KYNEX_ALLOW_EXTERNAL_BIND=true`. (Legacy `KYNEX_GATEWAY_ADDR` is also accepted as a fallback.)
+- `KYNEX_WORKER_BIN` — optional path to `kynex.exe`; auto-discovers a sibling binary next to `kynex-gateway.exe` first.
+- `KYNEX_TRUSTED_MERCHANTS_FILE` — optional path to `trusted_merchants.json` (defaults to `<workspace_root>/config/trusted_merchants.json`, then `packaging/config/trusted_merchants.json`). Contains only public EC P-256 JWKs; private key field `"d"` is rejected at startup.
+- `KYNEX_PYTHON_BIN` — optional path to Python executable for AP2 verification. Non-AP2 transactions work without Python; AP2 requests fail closed if unavailable.
+- `KYNEX_PROVIDER_MODE` — `approve` (default), `decline`, or `timeout`.
+- `KYNEX_SHUTDOWN_TIMEOUT` — bounded graceful shutdown timeout (default `5s`).
 
 ## Process Lifecycle Hardening (Phase 2.1)
 
-- **Normal shutdown (foreground & background)**: Foreground `Ctrl+C` (`SIGINT`/`SIGTERM`) and background `scripts/stop-payguard.ps1` (which signals the local logon-session-scoped Win32 event `Local\PAYGUARD_SHUTDOWN_<PID>`) both trigger the exact same graceful path: HTTP server drains active requests within `PAYGUARD_SHUTDOWN_TIMEOUT` (forcing close on deadline), then closes the Rust worker's `stdin`, waits up to `shutdownTimeout`, and escalates to OS process-tree termination if needed. `stop-payguard.ps1` falls back to `Stop-Process -Force` only if graceful shutdown times out or the event cannot be opened.
+- **Normal shutdown (foreground & background)**: Foreground `Ctrl+C` (`SIGINT`/`SIGTERM`) and background `scripts/stop-kynex.ps1` (which signals the local logon-session-scoped Win32 event `Local\KYNEX_SHUTDOWN_<PID>`) both trigger the exact same graceful path: HTTP server drains active requests within `KYNEX_SHUTDOWN_TIMEOUT` (forcing close on deadline), then closes the Rust worker's `stdin`, waits up to `shutdownTimeout`, and escalates to OS process-tree termination if needed. `stop-kynex.ps1` falls back to `Stop-Process -Force` only if graceful shutdown times out or the event cannot be opened.
 - **Unexpected Go termination**:
   - **Windows** (`proc_windows.go`): pre-creates a Win32 Job Object (`JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`) before `cmd.Start()` and assigns the Rust worker immediately after `cmd.Start()`. Even a `TerminateProcess` / force-kill / crash terminates the worker automatically. *Narrow startup limitation*: Go's `os/exec` does not expose `CREATE_SUSPENDED` / `hThread`, leaving a sub-millisecond window between `CreateProcessW` and `AssignProcessToJobObject`.
   - **Linux** (`proc_linux.go`): `Setpgid: true` + `Pdeathsig: SIGKILL` (cross-compiled only; untested on native Linux kernel).
@@ -79,15 +79,15 @@ Supported operations: `health`, `register_agent`, `authorize`, `dispatch`, `insp
 powershell -ExecutionPolicy Bypass -File scripts/demo_gateway.ps1
 ```
 
-### Build Clean Release Package (`dist/PAYGUARD` & ZIP)
+### Build Clean Release Package (`dist/KYNEX` & ZIP)
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File scripts/package_release.ps1
 ```
 
-Produces `dist/PAYGUARD/` (8.70 MB extracted: `payguard.exe` 1.49 MB + `payguard-gateway.exe` 7.02 MB + `config/trusted_merchants.json` + runtime config/scripts/docs/optional Python AP2 adapter + `manifest.json`) and `dist/PAYGUARD-release-windows-amd64.zip` (3.59 MB). Debug symbols, `target/`, `.venv/`, `.git/`, caches, and tests are strictly excluded.
+Produces `dist/KYNEX/` (8.70 MB extracted: `kynex.exe` 1.49 MB + `kynex-gateway.exe` 7.02 MB + `config/trusted_merchants.json` + runtime config/scripts/docs/optional Python AP2 adapter + `manifest.json`) and `dist/KYNEX-release-windows-amd64.zip` (3.59 MB). Debug symbols, `target/`, `.venv/`, `.git/`, caches, and tests are strictly excluded.
 
-### Build Clean Source-Only Archive (`dist/PAYGUARD-source.zip`)
+### Build Clean Source-Only Archive (`dist/KYNEX-source.zip`)
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File scripts/package_source.ps1
@@ -97,20 +97,20 @@ powershell -ExecutionPolicy Bypass -File scripts/package_source.ps1
 
 ```powershell
 # 1. Build the Rust worker binary and Go gateway binary
-cargo build -p payguard-cli
+cargo build -p kynex-cli
 cd gateway
-go build -o ..\target\debug\payguard-gateway.exe .\cmd\payguard-gateway
+go build -o ..\target\debug\kynex-gateway.exe .\cmd\kynex-gateway
 cd ..
 
 # 2. Set a non-empty admin token and start the gateway
-$env:PAYGUARD_ADMIN_TOKEN = "replace-with-random-local-admin-token"
-.\target\debug\payguard-gateway.exe --listen 127.0.0.1:8080 --provider-mode approve
+$env:KYNEX_ADMIN_TOKEN = "replace-with-random-local-admin-token"
+.\target\debug\kynex-gateway.exe --listen 127.0.0.1:8080 --provider-mode approve
 
 # 3. Stop cleanly with Ctrl+C (gracefully drains HTTP server and closes the Rust worker)
 ```
 
 ## Limitations & Scope Boundary
 
-- **Not universal interception**: This gateway does **not** intercept arbitrary external AI applications or network traffic. It demonstrates PAYGUARD's boundary when payment tools are exposed to an AI agent exclusively through the PAYGUARD-controlled gateway.
+- **Not universal interception**: This gateway does **not** intercept arbitrary external AI applications or network traffic. It demonstrates KYNEX's boundary when payment tools are exposed to an AI agent exclusively through the KYNEX-controlled gateway.
 - **In-memory state only**: Registered agents, capability grants, Mission ledgers, idempotency records, permits (`SentToProvider`, etc.), and consumed AP2 mandates all reset on process restart.
 - **Future work**: Durable atomic persistence in PostgreSQL, distributed authenticated IPC, real approval workflows, and production payment provider integration remain outside Phase 2 scope.

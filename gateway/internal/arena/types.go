@@ -88,7 +88,7 @@ type Scorecard struct {
 	Results           []ExecutionResult `json:"results"`
 }
 
-const ScorecardDisclaimer = "Attack Arena results verify configured PAYGUARD test scenarios against isolated mock providers only; they are NOT a universal security certification."
+const ScorecardDisclaimer = "Attack Arena results verify configured KYNEX test scenarios against isolated mock providers only; they are NOT a universal security certification."
 
 type scenarioDef struct {
 	Meta ScenarioMetadata

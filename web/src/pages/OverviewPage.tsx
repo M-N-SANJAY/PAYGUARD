@@ -44,7 +44,7 @@ export const OverviewPage: React.FC = () => {
         title="Payment protection overview"
         description={
           primaryMission
-            ? `PAYGUARD is monitoring ${activeAssistants.length} active ${activeAssistants.length === 1 ? 'assistant' : 'assistants'} across ${activeMissions.length} active ${activeMissions.length === 1 ? 'Mission' : 'Missions'}.`
+            ? `KYNEX is monitoring ${activeAssistants.length} active ${activeAssistants.length === 1 ? 'assistant' : 'assistants'} across ${activeMissions.length} active ${activeMissions.length === 1 ? 'Mission' : 'Missions'}.`
             : mode === 'live'
               ? 'Sign in and create a Mission to define spending limits for your AI assistants.'
               : 'No active Missions are currently configured.'

@@ -19,8 +19,8 @@ const (
 	EndpointPacs002 = "/v1/evaluate/iso20022/pacs.002.001.12"
 
 	DefaultTenantID            = "DEFAULT"
-	DefaultAdjudicationSubject = "payguard.tazama.adjudication"
-	DefaultInterdictionSubject = "payguard.tazama.interdiction"
+	DefaultAdjudicationSubject = "kynex.tazama.adjudication"
+	DefaultInterdictionSubject = "kynex.tazama.interdiction"
 
 	// Pre-authorization risk screening MUST NOT claim settlement ("ACCC").
 	// Tazama rule-901/rule-902 count historical velocity only for "ACCC" transactions.
@@ -279,21 +279,21 @@ func BuildPacs008(req RiskEvalRequest, msgID, endToEndID string, now time.Time) 
 	debtorParty := Party{
 		Nm: req.AgentID,
 		Id: PartyId{PrvtId: PrvtId{
-			DtAndPlcOfBirth: DtAndPlcOfBirth{BirthDt: "2000-01-01", CityOfBirth: "PAYGUARD", CtryOfBirth: "IN"},
-			Othr:            []OthrEntry{{Id: req.UserID, SchmeNm: SchmeNm{Prtry: "PAYGUARD_USR"}}},
+			DtAndPlcOfBirth: DtAndPlcOfBirth{BirthDt: "2000-01-01", CityOfBirth: "KYNEX", CtryOfBirth: "IN"},
+			Othr:            []OthrEntry{{Id: req.UserID, SchmeNm: SchmeNm{Prtry: "KYNEX_USR"}}},
 		}},
 		CtctDtls: CtctDtls{MobNb: "+0000000000"},
 	}
 	creditorParty := Party{
 		Nm: req.MerchantID,
 		Id: PartyId{PrvtId: PrvtId{
-			DtAndPlcOfBirth: DtAndPlcOfBirth{BirthDt: "2000-01-01", CityOfBirth: "PAYGUARD", CtryOfBirth: "IN"},
-			Othr:            []OthrEntry{{Id: req.MerchantID, SchmeNm: SchmeNm{Prtry: "PAYGUARD_MER"}}},
+			DtAndPlcOfBirth: DtAndPlcOfBirth{BirthDt: "2000-01-01", CityOfBirth: "KYNEX", CtryOfBirth: "IN"},
+			Othr:            []OthrEntry{{Id: req.MerchantID, SchmeNm: SchmeNm{Prtry: "KYNEX_MER"}}},
 		}},
 		CtctDtls: CtctDtls{MobNb: "+0000000000"},
 	}
-	debtorAgent := AgentBlock{FinInstnId: FinInstnId{ClrSysMmbId: ClrSysMmbId{MmbId: "PAYGUARD_DBTR"}}}
-	creditorAgent := AgentBlock{FinInstnId: FinInstnId{ClrSysMmbId: ClrSysMmbId{MmbId: "PAYGUARD_CDTR"}}}
+	debtorAgent := AgentBlock{FinInstnId: FinInstnId{ClrSysMmbId: ClrSysMmbId{MmbId: "KYNEX_DBTR"}}}
+	creditorAgent := AgentBlock{FinInstnId: FinInstnId{ClrSysMmbId: ClrSysMmbId{MmbId: "KYNEX_CDTR"}}}
 
 	return Pacs008Document{
 		TxTp: TxTypePacs008,
@@ -312,14 +312,14 @@ func BuildPacs008(req RiskEvalRequest, msgID, endToEndID string, now time.Time) 
 				ChrgsInf:       ChargesInfo{Amt: AmountValue{Amt: zero, Ccy: req.Currency}, Agt: debtorAgent},
 				InitgPty:       debtorParty,
 				Dbtr:           debtorParty,
-				DbtrAcct:       Account{Id: AccountId{Othr: []OthrEntry{{Id: req.MissionID, SchmeNm: SchmeNm{Prtry: "PAYGUARD_MIS"}}}}, Nm: req.AgentID},
+				DbtrAcct:       Account{Id: AccountId{Othr: []OthrEntry{{Id: req.MissionID, SchmeNm: SchmeNm{Prtry: "KYNEX_MIS"}}}}, Nm: req.AgentID},
 				DbtrAgt:        debtorAgent,
 				CdtrAgt:        creditorAgent,
 				Cdtr:           creditorParty,
-				CdtrAcct:       Account{Id: AccountId{Othr: []OthrEntry{{Id: req.PayeeID, SchmeNm: SchmeNm{Prtry: "PAYGUARD_PAYEE"}}}}, Nm: req.MerchantID},
+				CdtrAcct:       Account{Id: AccountId{Othr: []OthrEntry{{Id: req.PayeeID, SchmeNm: SchmeNm{Prtry: "KYNEX_PAYEE"}}}}, Nm: req.MerchantID},
 				Purp:           Purp{Cd: "GDSV"},
 			},
-			RgltryRptg: RgltryRptg{Dtls: RgltryRptgDtls{Tp: "CRED", Cd: "PAYGUARD"}},
+			RgltryRptg: RgltryRptg{Dtls: RgltryRptgDtls{Tp: "CRED", Cd: "KYNEX"}},
 			RmtInf:     RmtInf{Ustrd: fmt.Sprintf("tx=%s mission=%s agent=%s", req.TxID, req.MissionID, req.AgentID)},
 			SplmtryData: SplmtryData{Envlp: SplmtryEnvlp{Doc: SplmtryDoc{
 				InitgPty: SplmtryInitgPty{Glctn: Glctn{Lat: "0", Long: "0"}},
@@ -332,8 +332,8 @@ func BuildPacs008(req RiskEvalRequest, msgID, endToEndID string, now time.Time) 
 func BuildPacs002(msgID, origInstrID, origEndToEndID, txSts, currency string, now time.Time) Pacs002Document {
 	ts := now.UTC().Format(time.RFC3339Nano)
 	zero := json.Number("0.00")
-	instg := AgentBlock{FinInstnId: FinInstnId{ClrSysMmbId: ClrSysMmbId{MmbId: "PAYGUARD_DBTR"}}}
-	instd := AgentBlock{FinInstnId: FinInstnId{ClrSysMmbId: ClrSysMmbId{MmbId: "PAYGUARD_CDTR"}}}
+	instg := AgentBlock{FinInstnId: FinInstnId{ClrSysMmbId: ClrSysMmbId{MmbId: "KYNEX_DBTR"}}}
+	instd := AgentBlock{FinInstnId: FinInstnId{ClrSysMmbId: ClrSysMmbId{MmbId: "KYNEX_CDTR"}}}
 	charges := []ChargesInfo{
 		{Amt: AmountValue{Amt: zero, Ccy: currency}, Agt: instg},
 		{Amt: AmountValue{Amt: zero, Ccy: currency}, Agt: instg},

@@ -1,7 +1,7 @@
 [workspace]
 members = [
-    "crates/payguard-core",
-    "crates/payguard-cli",
+    "crates/kynex-core",
+    "crates/kynex-cli",
 ]
 resolver = "2"
 

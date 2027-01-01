@@ -20,11 +20,11 @@ import (
 
 	"github.com/fxamacker/cbor/v2"
 
-	"github.com/payguard/gateway/internal/auth"
-	"github.com/payguard/gateway/internal/crypto"
-	"github.com/payguard/gateway/internal/server"
-	pgwebauthn "github.com/payguard/gateway/internal/webauthn"
-	"github.com/payguard/gateway/internal/worker"
+	"github.com/kynex/gateway/internal/auth"
+	"github.com/kynex/gateway/internal/crypto"
+	"github.com/kynex/gateway/internal/server"
+	pgwebauthn "github.com/kynex/gateway/internal/webauthn"
+	"github.com/kynex/gateway/internal/worker"
 )
 
 func newBatch1TestGateway(t *testing.T, mode crypto.RuntimeMode) (*auth.Store, *worker.Client, *httptest.Server, *time.Time) {
@@ -74,7 +74,7 @@ func newBatch1TestGateway(t *testing.T, mode crypto.RuntimeMode) (*auth.Store, *
 	now := time.Now().UTC().Truncate(time.Second)
 	waSvc, err := pgwebauthn.NewService(pgwebauthn.Config{
 		RPID:          "localhost",
-		RPDisplayName: "PAYGUARD",
+		RPDisplayName: "KYNEX",
 		RPOrigins:     []string{"http://localhost:5173"},
 		SessionTTL:    10 * time.Minute,
 		ChallengeTTL:  3 * time.Minute,
@@ -125,11 +125,11 @@ func doRawSigned(t *testing.T, ts *httptest.Server, method, path, agentID, keyID
 	if contentType != "" {
 		req.Header.Set("Content-Type", contentType)
 	}
-	req.Header.Set("X-Payguard-Agent-Id", agentID)
-	req.Header.Set("X-Payguard-Key-Id", keyID)
-	req.Header.Set("X-Payguard-Timestamp", strconv.FormatInt(tsUnix, 10))
-	req.Header.Set("X-Payguard-Nonce", nonce)
-	req.Header.Set("X-Payguard-Signature", sig)
+	req.Header.Set("X-Kynex-Agent-Id", agentID)
+	req.Header.Set("X-Kynex-Key-Id", keyID)
+	req.Header.Set("X-Kynex-Timestamp", strconv.FormatInt(tsUnix, 10))
+	req.Header.Set("X-Kynex-Nonce", nonce)
+	req.Header.Set("X-Kynex-Signature", sig)
 
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
@@ -359,7 +359,7 @@ func TestWebAuthnHTTPEndpointsCookieLessAndRoleSeparation(t *testing.T) {
 
 	// 1. Register begin
 	resp, body, raw := doHTTPJSON(t, ts, http.MethodPost, "/v1/auth/webauthn/register/begin", "", map[string]any{
-		"username":     "judge@payguard.dev",
+		"username":     "judge@kynex.dev",
 		"display_name": "Judge User",
 	}, nil)
 	assertNoSetCookie(resp)
@@ -419,7 +419,7 @@ func TestWebAuthnHTTPEndpointsCookieLessAndRoleSeparation(t *testing.T) {
 	}
 	resp, body, raw = doHTTPJSON(t, ts, http.MethodGet, "/v1/auth/session", sessTok, nil, nil)
 	assertNoSetCookie(resp)
-	if resp.StatusCode != http.StatusOK || body["username"] != "judge@payguard.dev" {
+	if resp.StatusCode != http.StatusOK || body["username"] != "judge@kynex.dev" {
 		t.Fatalf("GET /v1/auth/session failed: %d %s", resp.StatusCode, raw)
 	}
 

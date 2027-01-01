@@ -17,8 +17,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/payguard/gateway/internal/auth"
-	"github.com/payguard/gateway/internal/db"
+	"github.com/kynex/gateway/internal/auth"
+	"github.com/kynex/gateway/internal/db"
 )
 
 const (
@@ -89,12 +89,12 @@ func startCleanTestPostgres(t *testing.T) testPGCluster {
 	root := findRepoRoot(t)
 	migDir := filepath.Join(root, "db", "migrations")
 
-	if envDSN := os.Getenv("PAYGUARD_TEST_MIGRATOR_DSN"); envDSN != "" {
-		appDSN := os.Getenv("PAYGUARD_TEST_APP_DSN")
-		writerDSN := os.Getenv("PAYGUARD_TEST_WRITER_DSN")
-		verifierDSN := os.Getenv("PAYGUARD_TEST_VERIFIER_DSN")
+	if envDSN := os.Getenv("KYNEX_TEST_MIGRATOR_DSN"); envDSN != "" {
+		appDSN := os.Getenv("KYNEX_TEST_APP_DSN")
+		writerDSN := os.Getenv("KYNEX_TEST_WRITER_DSN")
+		verifierDSN := os.Getenv("KYNEX_TEST_VERIFIER_DSN")
 		if appDSN == "" || writerDSN == "" || verifierDSN == "" {
-			t.Fatalf("when PAYGUARD_TEST_MIGRATOR_DSN is set, PAYGUARD_TEST_APP_DSN, PAYGUARD_TEST_WRITER_DSN, and PAYGUARD_TEST_VERIFIER_DSN must also be set")
+			t.Fatalf("when KYNEX_TEST_MIGRATOR_DSN is set, KYNEX_TEST_APP_DSN, KYNEX_TEST_WRITER_DSN, and KYNEX_TEST_VERIFIER_DSN must also be set")
 		}
 		return testPGCluster{
 			migratorDSN: envDSN,
@@ -108,7 +108,7 @@ func startCleanTestPostgres(t *testing.T) testPGCluster {
 	initdb, ok1 := findPGBin("initdb")
 	pgCtl, ok2 := findPGBin("pg_ctl")
 	if !ok1 || !ok2 {
-		t.Fatalf("PostgreSQL initdb/pg_ctl not found and PAYGUARD_TEST_MIGRATOR_DSN not set")
+		t.Fatalf("PostgreSQL initdb/pg_ctl not found and KYNEX_TEST_MIGRATOR_DSN not set")
 	}
 
 	tmpDir := t.TempDir()
@@ -116,7 +116,7 @@ func startCleanTestPostgres(t *testing.T) testPGCluster {
 	logFile := filepath.Join(tmpDir, "postgres.log")
 	port := getFreePort(t)
 
-	initCmd := exec.Command(initdb, "-D", dataDir, "-U", "payguard_migrator", "--auth=trust", "--encoding=UTF8", "--locale=C")
+	initCmd := exec.Command(initdb, "-D", dataDir, "-U", "kynex_migrator", "--auth=trust", "--encoding=UTF8", "--locale=C")
 	if out, err := initCmd.CombinedOutput(); err != nil {
 		t.Fatalf("initdb failed: %v\n%s", err, string(out))
 	}
@@ -151,21 +151,21 @@ func startCleanTestPostgres(t *testing.T) testPGCluster {
 
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	adminConn, err := pgx.Connect(ctx, fmt.Sprintf("postgres://payguard_migrator@127.0.0.1:%d/postgres?sslmode=disable", port))
+	adminConn, err := pgx.Connect(ctx, fmt.Sprintf("postgres://kynex_migrator@127.0.0.1:%d/postgres?sslmode=disable", port))
 	if err != nil {
 		t.Fatalf("connect postgres db: %v", err)
 	}
-	if _, err := adminConn.Exec(ctx, "CREATE DATABASE payguard"); err != nil {
+	if _, err := adminConn.Exec(ctx, "CREATE DATABASE kynex"); err != nil {
 		_ = adminConn.Close(ctx)
-		t.Fatalf("CREATE DATABASE payguard: %v", err)
+		t.Fatalf("CREATE DATABASE kynex: %v", err)
 	}
 	_ = adminConn.Close(ctx)
 
 	return testPGCluster{
-		migratorDSN: fmt.Sprintf("postgres://payguard_migrator@127.0.0.1:%d/payguard?sslmode=disable", port),
-		appDSN:      fmt.Sprintf("postgres://payguard_app:%s@127.0.0.1:%d/payguard?sslmode=disable", testAppPW, port),
-		writerDSN:   fmt.Sprintf("postgres://payguard_audit_writer:%s@127.0.0.1:%d/payguard?sslmode=disable", testWriterPW, port),
-		verifierDSN: fmt.Sprintf("postgres://payguard_audit_verifier:%s@127.0.0.1:%d/payguard?sslmode=disable", testVerifierPW, port),
+		migratorDSN: fmt.Sprintf("postgres://kynex_migrator@127.0.0.1:%d/kynex?sslmode=disable", port),
+		appDSN:      fmt.Sprintf("postgres://kynex_app:%s@127.0.0.1:%d/kynex?sslmode=disable", testAppPW, port),
+		writerDSN:   fmt.Sprintf("postgres://kynex_audit_writer:%s@127.0.0.1:%d/kynex?sslmode=disable", testWriterPW, port),
+		verifierDSN: fmt.Sprintf("postgres://kynex_audit_verifier:%s@127.0.0.1:%d/kynex?sslmode=disable", testVerifierPW, port),
 		migDir:      migDir,
 	}
 }
@@ -253,19 +253,19 @@ func TestLeastPrivilegeRolesAndAuditImmutability(t *testing.T) {
 
 	appConn, err := pgx.Connect(ctx, pg.appDSN)
 	if err != nil {
-		t.Fatalf("connect payguard_app: %v", err)
+		t.Fatalf("connect kynex_app: %v", err)
 	}
 	defer appConn.Close(ctx)
 
 	writerConn, err := pgx.Connect(ctx, pg.writerDSN)
 	if err != nil {
-		t.Fatalf("connect payguard_audit_writer: %v", err)
+		t.Fatalf("connect kynex_audit_writer: %v", err)
 	}
 	defer writerConn.Close(ctx)
 
 	verifierConn, err := pgx.Connect(ctx, pg.verifierDSN)
 	if err != nil {
-		t.Fatalf("connect payguard_audit_verifier: %v", err)
+		t.Fatalf("connect kynex_audit_verifier: %v", err)
 	}
 	defer verifierConn.Close(ctx)
 
@@ -274,38 +274,38 @@ func TestLeastPrivilegeRolesAndAuditImmutability(t *testing.T) {
 	curr2 := hashByte(0x02)
 	curr3 := hashByte(0x03)
 
-	// payguard_app CANNOT directly INSERT, UPDATE, or DELETE audit_events.
+	// kynex_app CANNOT directly INSERT, UPDATE, or DELETE audit_events.
 	if _, err := appConn.Exec(ctx, `
 		INSERT INTO audit_events (event_id, event_type, actor_type, canonical_event_json, prev_hash, curr_hash)
 		VALUES ($1, 'DIRECT', 'AGENT', '{}'::jsonb, $2, $3)
 	`, randomUUID(t), prev[:], curr1[:]); err == nil {
-		t.Fatalf("payguard_app must not have direct INSERT on audit_events")
+		t.Fatalf("kynex_app must not have direct INSERT on audit_events")
 	}
 
-	// payguard_app CAN append via SECURITY DEFINER function.
+	// kynex_app CAN append via SECURITY DEFINER function.
 	var seq1 int64
 	if err := appConn.QueryRow(ctx, `
-		SELECT payguard_append_audit_event($1, 'PERMIT_ISSUED', 'AGENT', 'AGENT_001', 'MISSION_001', NULL, '{"ok":true}'::jsonb, ARRAY['OK'], $2, $3)
+		SELECT kynex_append_audit_event($1, 'PERMIT_ISSUED', 'AGENT', 'AGENT_001', 'MISSION_001', NULL, '{"ok":true}'::jsonb, ARRAY['OK'], $2, $3)
 	`, randomUUID(t), prev[:], curr1[:]).Scan(&seq1); err != nil {
-		t.Fatalf("payguard_app payguard_append_audit_event failed: %v", err)
+		t.Fatalf("kynex_app kynex_append_audit_event failed: %v", err)
 	}
 	if _, err := appConn.Exec(ctx, "UPDATE audit_events SET event_type = 'TAMPER' WHERE seq_no = $1", seq1); err == nil {
-		t.Fatalf("payguard_app must not UPDATE audit_events")
+		t.Fatalf("kynex_app must not UPDATE audit_events")
 	}
 	if _, err := appConn.Exec(ctx, "DELETE FROM audit_events WHERE seq_no = $1", seq1); err == nil {
-		t.Fatalf("payguard_app must not DELETE audit_events")
+		t.Fatalf("kynex_app must not DELETE audit_events")
 	}
 
-	// payguard_audit_writer CAN INSERT and SELECT audit_events, CANNOT UPDATE/DELETE (trigger), CANNOT read sessions/users.
+	// kynex_audit_writer CAN INSERT and SELECT audit_events, CANNOT UPDATE/DELETE (trigger), CANNOT read sessions/users.
 	if _, err := writerConn.Exec(ctx, `
 		INSERT INTO audit_events (event_id, event_type, actor_type, canonical_event_json, prev_hash, curr_hash)
 		VALUES ($1, 'WRITER_TEST', 'SYSTEM', '{}'::jsonb, $2, $3)
 	`, randomUUID(t), curr1[:], curr2[:]); err != nil {
-		t.Fatalf("payguard_audit_writer INSERT audit_events failed: %v", err)
+		t.Fatalf("kynex_audit_writer INSERT audit_events failed: %v", err)
 	}
 	var count int
 	if err := writerConn.QueryRow(ctx, "SELECT COUNT(*) FROM audit_events").Scan(&count); err != nil || count != 2 {
-		t.Fatalf("payguard_audit_writer SELECT audit_events failed: count=%d err=%v", count, err)
+		t.Fatalf("kynex_audit_writer SELECT audit_events failed: count=%d err=%v", count, err)
 	}
 	if _, err := writerConn.Exec(ctx, "UPDATE audit_events SET event_type = 'MUTATED'"); err == nil {
 		t.Fatalf("audit_events immutability trigger must block UPDATE")
@@ -314,36 +314,36 @@ func TestLeastPrivilegeRolesAndAuditImmutability(t *testing.T) {
 		t.Fatalf("audit_events immutability trigger must block DELETE")
 	}
 	if _, err := writerConn.Exec(ctx, "SELECT 1 FROM sessions"); err == nil {
-		t.Fatalf("payguard_audit_writer must not read sessions")
+		t.Fatalf("kynex_audit_writer must not read sessions")
 	}
 	if _, err := writerConn.Exec(ctx, "SELECT 1 FROM users"); err == nil {
-		t.Fatalf("payguard_audit_writer must not read users")
+		t.Fatalf("kynex_audit_writer must not read users")
 	}
 
-	// payguard_audit_verifier CAN SELECT audit_events/missions/permits, CANNOT write, CANNOT read secrets.
+	// kynex_audit_verifier CAN SELECT audit_events/missions/permits, CANNOT write, CANNOT read secrets.
 	if err := verifierConn.QueryRow(ctx, "SELECT COUNT(*) FROM audit_events").Scan(&count); err != nil || count != 2 {
-		t.Fatalf("payguard_audit_verifier SELECT audit_events failed: count=%d err=%v", count, err)
+		t.Fatalf("kynex_audit_verifier SELECT audit_events failed: count=%d err=%v", count, err)
 	}
 	if _, err := verifierConn.Exec(ctx, "SELECT COUNT(*) FROM missions"); err != nil {
-		t.Fatalf("payguard_audit_verifier SELECT missions failed: %v", err)
+		t.Fatalf("kynex_audit_verifier SELECT missions failed: %v", err)
 	}
 	if _, err := verifierConn.Exec(ctx, "SELECT COUNT(*) FROM permits"); err != nil {
-		t.Fatalf("payguard_audit_verifier SELECT permits failed: %v", err)
+		t.Fatalf("kynex_audit_verifier SELECT permits failed: %v", err)
 	}
 	if _, err := verifierConn.Exec(ctx, `
 		INSERT INTO audit_events (event_id, event_type, actor_type, canonical_event_json, prev_hash, curr_hash)
 		VALUES ($1, 'BAD', 'SYSTEM', '{}'::jsonb, $2, $3)
 	`, randomUUID(t), curr2[:], curr3[:]); err == nil {
-		t.Fatalf("payguard_audit_verifier must not INSERT audit_events")
+		t.Fatalf("kynex_audit_verifier must not INSERT audit_events")
 	}
 	if _, err := verifierConn.Exec(ctx, "SELECT 1 FROM sessions"); err == nil {
-		t.Fatalf("payguard_audit_verifier must not read sessions")
+		t.Fatalf("kynex_audit_verifier must not read sessions")
 	}
 	if _, err := verifierConn.Exec(ctx, "SELECT 1 FROM users"); err == nil {
-		t.Fatalf("payguard_audit_verifier must not read users")
+		t.Fatalf("kynex_audit_verifier must not read users")
 	}
 	if _, err := verifierConn.Exec(ctx, "SELECT 1 FROM webauthn_challenges"); err == nil {
-		t.Fatalf("payguard_audit_verifier must not read webauthn_challenges")
+		t.Fatalf("kynex_audit_verifier must not read webauthn_challenges")
 	}
 }
 
@@ -367,7 +367,7 @@ func TestPostgresRepositoryIdentityKeysNoncesAndAtomicHoldPermitTx(t *testing.T)
 	now := time.Now().UTC().Truncate(time.Microsecond)
 
 	// 1. User + encrypted WebAuthn challenge single-use consumption + credential lifecycle.
-	user, err := repo.CreateOrGetUserForRegistration(ctx, "owner@payguard.dev", "Owner User", now)
+	user, err := repo.CreateOrGetUserForRegistration(ctx, "owner@kynex.dev", "Owner User", now)
 	if err != nil {
 		t.Fatalf("CreateOrGetUserForRegistration: %v", err)
 	}

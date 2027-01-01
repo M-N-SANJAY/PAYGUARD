@@ -14,8 +14,8 @@ import (
 	"time"
 )
 
-// ContractVersion matches crates/payguard-cli/src/worker.rs.
-const ContractVersion = "payguard.worker.v1"
+// ContractVersion matches crates/kynex-cli/src/worker.rs.
+const ContractVersion = "kynex.worker.v1"
 
 // ErrWorkerUnavailable indicates the persistent Rust worker crashed, timed out, or closed.
 // Callers must fail closed and never silently restart the worker or dispatch payments.
@@ -33,7 +33,7 @@ type Config struct {
 	Stderr          io.Writer
 }
 
-// LineItem matches payguard_core::domain::LineItem.
+// LineItem matches kynex_core::domain::LineItem.
 type LineItem struct {
 	ItemID         string `json:"item_id"`
 	Title          string `json:"title"`
@@ -41,14 +41,14 @@ type LineItem struct {
 	UnitPricePaise uint64 `json:"unit_price_paise"`
 }
 
-// FeeEntry matches payguard_core::money::FeeEntry.
+// FeeEntry matches kynex_core::money::FeeEntry.
 type FeeEntry struct {
 	Label            string `json:"label"`
 	AmountPaise      uint64 `json:"amount_paise"`
 	DisclosedUpfront bool   `json:"disclosed_upfront"`
 }
 
-// PriceBreakdown matches payguard_core::money::PriceBreakdown.
+// PriceBreakdown matches kynex_core::money::PriceBreakdown.
 type PriceBreakdown struct {
 	ItemsSubtotalPaise uint64     `json:"items_subtotal_paise"`
 	TaxPaise           uint64     `json:"tax_paise"`
@@ -58,7 +58,7 @@ type PriceBreakdown struct {
 	FinalPayablePaise  uint64     `json:"final_payable_paise"`
 }
 
-// RustAuthorizationRequest matches payguard_core::domain::AuthorizationRequest.
+// RustAuthorizationRequest matches kynex_core::domain::AuthorizationRequest.
 // evaluation_unix_ts is intentionally omitted so callers can never supply trusted time.
 type RustAuthorizationRequest struct {
 	TxID                   string          `json:"tx_id"`
@@ -80,7 +80,7 @@ type RustAuthorizationRequest struct {
 	SellerQuote            json.RawMessage `json:"seller_quote,omitempty"`
 }
 
-// HealthPayload matches WorkerHealthPayload in crates/payguard-cli/src/worker.rs.
+// HealthPayload matches WorkerHealthPayload in crates/kynex-cli/src/worker.rs.
 type HealthPayload struct {
 	Status                string `json:"status"`
 	PID                   uint32 `json:"pid"`
@@ -95,7 +95,7 @@ type AgentRegisteredPayload struct {
 	AgentID string `json:"agent_id"`
 }
 
-// RustPermit matches payguard_core::domain::AuthorizationPermit.
+// RustPermit matches kynex_core::domain::AuthorizationPermit.
 // The HMAC tag is decoded internally and MUST NOT be exposed to agents by the gateway.
 type RustPermit struct {
 	PermitID              string  `json:"permit_id"`
@@ -116,7 +116,7 @@ type RustPermit struct {
 	HMACTagHex            string  `json:"hmac_tag_hex"`
 }
 
-// RustAuthorizationResponse matches payguard_core::domain::AuthorizationResponse.
+// RustAuthorizationResponse matches kynex_core::domain::AuthorizationResponse.
 type RustAuthorizationResponse struct {
 	TxID                 string      `json:"tx_id"`
 	AuthenticatedAgentID *string     `json:"authenticated_agent_id"`
@@ -168,7 +168,7 @@ type MissionInspectPayload struct {
 	ReservedQuantity         uint32 `json:"reserved_quantity"`
 }
 
-// Response is the NDJSON envelope returned by `payguard worker`.
+// Response is the NDJSON envelope returned by `kynex worker`.
 type Response struct {
 	ContractVersion    string                     `json:"contract_version"`
 	RequestID          string                     `json:"request_id"`
@@ -195,14 +195,14 @@ type AuthoritativeMissionPayload struct {
 	QtyHeld            uint32      `json:"qty_held"`
 }
 
-// RustVelocityPolicy matches payguard_core::domain::VelocityPolicy.
+// RustVelocityPolicy matches kynex_core::domain::VelocityPolicy.
 type RustVelocityPolicy struct {
 	WindowSecs           int64  `json:"window_secs"`
 	AskUserAfterRequests uint64 `json:"ask_user_after_requests"`
 	BlockAfterRequests   uint64 `json:"block_after_requests"`
 }
 
-// RustMission matches payguard_core::domain::Mission.
+// RustMission matches kynex_core::domain::Mission.
 type RustMission struct {
 	MissionID                string             `json:"mission_id"`
 	AgentID                  string             `json:"agent_id"`
@@ -226,7 +226,7 @@ type RustMission struct {
 	RequireSellerQuote       bool               `json:"require_seller_quote"`
 }
 
-// RustMerchantRecord matches payguard_core::merchant::MerchantRecord.
+// RustMerchantRecord matches kynex_core::merchant::MerchantRecord.
 type RustMerchantRecord struct {
 	MerchantID         string          `json:"merchant_id"`
 	DisplayName        string          `json:"display_name"`
@@ -237,7 +237,7 @@ type RustMerchantRecord struct {
 	PublicJWK          json.RawMessage `json:"public_jwk"`
 }
 
-// RustMerchantKeyRecord matches payguard_core::quote::MerchantKeyRecord.
+// RustMerchantKeyRecord matches kynex_core::quote::MerchantKeyRecord.
 type RustMerchantKeyRecord struct {
 	KeyID           string `json:"key_id"`
 	KeyVersion      uint32 `json:"key_version"`
@@ -274,7 +274,7 @@ type AuthoritativeApprovalPayload struct {
 	Voided           bool   `json:"voided"`
 }
 
-// ExternalRiskEvidence matches payguard_core::risk::ExternalRiskEvidence.
+// ExternalRiskEvidence matches kynex_core::risk::ExternalRiskEvidence.
 type ExternalRiskEvidence struct {
 	PolicyVersion      string  `json:"policy_version"`
 	TxID               string  `json:"tx_id"`
@@ -393,7 +393,7 @@ type scanResult struct {
 	err  error
 }
 
-// Client owns a single persistent `payguard worker` child process over stdin/stdout NDJSON.
+// Client owns a single persistent `kynex worker` child process over stdin/stdout NDJSON.
 // On transport failure or protocol corruption it marks itself failed and fails closed without
 // silently restarting the worker (which would wipe in-memory budgets and replay registries).
 type Client struct {
@@ -447,11 +447,11 @@ func Start(cfg Config) (*Client, error) {
 			overrides[keyUpper] = kv
 		}
 		if pythonBin := strings.TrimSpace(cfg.PythonBin); pythonBin != "" {
-			keyUpper := "PAYGUARD_PYTHON_BIN"
+			keyUpper := "KYNEX_PYTHON_BIN"
 			if _, exists := overrides[keyUpper]; !exists {
 				overrideOrder = append(overrideOrder, keyUpper)
 			}
-			overrides[keyUpper] = "PAYGUARD_PYTHON_BIN=" + pythonBin
+			overrides[keyUpper] = "KYNEX_PYTHON_BIN=" + pythonBin
 		}
 
 		baseEnv := os.Environ()

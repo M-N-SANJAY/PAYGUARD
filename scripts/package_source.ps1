@@ -1,4 +1,4 @@
-# Create a clean source-only PAYGUARD ZIP archive without target/, dist/, .git/, .venv/, or caches.
+# Create a clean source-only KYNEX ZIP archive without target/, dist/, .git/, .venv/, or caches.
 param(
     [string]$OutputZip = ""
 )
@@ -8,9 +8,9 @@ $ErrorActionPreference = "Stop"
 $RepoRoot = Split-Path -Parent $PSScriptRoot
 $DistRoot = Join-Path $RepoRoot "dist"
 $StagingRoot = Join-Path $DistRoot "staging-source"
-$StageSrc = Join-Path $StagingRoot "PAYGUARD-source"
+$StageSrc = Join-Path $StagingRoot "KYNEX-source"
 if ($OutputZip -eq "") {
-    $OutputZip = Join-Path $DistRoot "PAYGUARD-source.zip"
+    $OutputZip = Join-Path $DistRoot "KYNEX-source.zip"
 }
 
 function Get-DirBytes([string]$Path) {

@@ -1,4 +1,4 @@
-# Repeatable PAYGUARD Phase 2 Demo: Agent Registration & Payment Interception Gateway
+# Repeatable KYNEX Phase 2 Demo: Agent Registration & Payment Interception Gateway
 # Demonstrates: Agent -> Go Gateway -> Persistent Rust Worker -> Simulated Provider
 # NO real payment credentials or real payment rails are used.
 param(
@@ -11,8 +11,8 @@ $env:PATH = "$env:USERPROFILE\.cargo\bin;C:\Program Files\Go\bin;C:\Python313;C:
 
 $RepoRoot = Split-Path -Parent $PSScriptRoot
 $BaseUrl = "http://127.0.0.1:$Port"
-$WorkerBin = Join-Path $RepoRoot "target\debug\payguard.exe"
-$GatewayBin = Join-Path $RepoRoot "target\debug\payguard-gateway.exe"
+$WorkerBin = Join-Path $RepoRoot "target\debug\kynex.exe"
+$GatewayBin = Join-Path $RepoRoot "target\debug\kynex-gateway.exe"
 
 function Invoke-GatewayApi {
     param(
@@ -75,11 +75,11 @@ function New-RandomAdminToken {
 Write-Host "=== Building Rust worker & Go gateway ===" -ForegroundColor Cyan
 Push-Location $RepoRoot
 try {
-    cargo build -p payguard-cli
+    cargo build -p kynex-cli
     if ($LASTEXITCODE -ne 0) { throw "cargo build failed" }
     Push-Location (Join-Path $RepoRoot "gateway")
     try {
-        go build -o $GatewayBin ./cmd/payguard-gateway
+        go build -o $GatewayBin ./cmd/kynex-gateway
         if ($LASTEXITCODE -ne 0) { throw "go build failed" }
     } finally {
         Pop-Location
@@ -89,10 +89,10 @@ try {
 }
 
 $AdminToken = New-RandomAdminToken
-$env:PAYGUARD_ADMIN_TOKEN = $AdminToken
-$env:PAYGUARD_WORKSPACE_ROOT = $RepoRoot
-$env:PAYGUARD_WORKER_BIN = $WorkerBin
-$env:PAYGUARD_PROVIDER_MODE = "approve"
+$env:KYNEX_ADMIN_TOKEN = $AdminToken
+$env:KYNEX_WORKSPACE_ROOT = $RepoRoot
+$env:KYNEX_WORKER_BIN = $WorkerBin
+$env:KYNEX_PROVIDER_MODE = "approve"
 
 Write-Host "`n=== Step 1-2: Starting Go gateway + persistent Rust worker on $BaseUrl ===" -ForegroundColor Cyan
 $gwProc = Start-Process -FilePath $GatewayBin -ArgumentList @("--listen", "127.0.0.1:$Port") -PassThru -NoNewWindow
@@ -277,7 +277,7 @@ try {
 
     Write-Host "`nDEMO COMPLETE (PROTOTYPE: in-memory state, simulated provider only)." -ForegroundColor Green
 } finally {
-    Remove-Item Env:PAYGUARD_ADMIN_TOKEN -ErrorAction SilentlyContinue
+    Remove-Item Env:KYNEX_ADMIN_TOKEN -ErrorAction SilentlyContinue
     if ($null -ne $gwProc -and -not $gwProc.HasExited) {
         Stop-Process -Id $gwProc.Id -Force -ErrorAction SilentlyContinue
         Wait-Process -Id $gwProc.Id -Timeout 5 -ErrorAction SilentlyContinue

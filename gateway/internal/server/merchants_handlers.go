@@ -8,8 +8,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/payguard/gateway/internal/crypto"
-	"github.com/payguard/gateway/internal/db"
+	"github.com/kynex/gateway/internal/crypto"
+	"github.com/kynex/gateway/internal/db"
 )
 
 type createMerchantRequestDTO struct {
@@ -226,6 +226,29 @@ func (s *Server) handleRevokeMerchantKey(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	writeJSON(w, http.StatusOK, kv)
+}
+
+func (s *Server) handleUpdateMerchantAP2Key(w http.ResponseWriter, r *http.Request) {
+	pg, ok := s.requireDurableDB(w)
+	if !ok {
+		return
+	}
+	if !s.requireAdmin(w, r) {
+		return
+	}
+	var req struct {
+		AP2PublicJWK json.RawMessage `json:"ap2_public_jwk"`
+	}
+	if err := decodeStrictJSON(w, r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "INVALID_REQUEST", err.Error())
+		return
+	}
+	mv, err := pg.UpdateMerchantAP2PublicJWKTx(r.Context(), r.PathValue("merchant_id"), req.AP2PublicJWK, "admin", s.nowFn())
+	if err != nil {
+		writeMerchantErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, mv)
 }
 
 func writeMerchantErr(w http.ResponseWriter, err error) {

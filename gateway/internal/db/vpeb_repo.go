@@ -14,7 +14,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
-	"github.com/payguard/gateway/internal/evidence"
+	"github.com/kynex/gateway/internal/evidence"
 )
 
 // ErrEvidenceSchemaMissing indicates PostgreSQL is connected, but the VPEB evidence tables

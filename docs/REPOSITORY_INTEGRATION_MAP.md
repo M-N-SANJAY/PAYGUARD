@@ -1,4 +1,4 @@
-# PAYGUARD — Repository Integration Map
+# KYNEX — Repository Integration Map
 
 This document reflects the **actual implemented and wired architecture** across Rust, Go, Python, PostgreSQL, and the React/TypeScript consumer frontend.
 
@@ -9,26 +9,26 @@ React Consumer UI (web/, http://localhost:5173)
   │  Cookie-less Bearer session (sessionStorage only; zero localStorage tokens)
   │  Vite dev proxy -> /v1, /healthz
   ▼
-Go API Gateway (gateway/cmd/payguard-gateway -> gateway/internal/server)
+Go API Gateway (gateway/cmd/kynex-gateway -> gateway/internal/server)
   │  Middleware: security headers, Host allowlist, strict complete-origin CORS, IP rate limit
   ├── WebAuthn/Passkey Service (internal/webauthn)
   │     First-user bootstrap lock (atomic pg_advisory_xact_lock), post-setup 403 REGISTRATION_CLOSED,
   │     authenticated additional-passkey registration, opaque hashed sessions
   ├── PostgreSQL Repository (internal/db: PostgresRepository)
-  │     Single pgxpool.Pool (payguard_app least-privilege role), migrations 0001–0006
+  │     Single pgxpool.Pool (kynex_app least-privilege role), migrations 0001–0006
   │     Tables: users, webauthn_*, sessions, agents, agent_keys, capability_grants,
   │             merchants, merchant_keys, missions, mission_versions, approvals,
   │             payment_attempts, consumed_ap2_mandates, permits, audit_events (+ chain state),
   │             risk_evaluations, risk_feedback_events, attack_arena_runs,
   │             payment_evidence_snapshots, payment_evidence_events
-  ├── Persistent Rust Worker (internal/worker -> target/*/payguard.exe worker)
-  │     NDJSON stdin/stdout (payguard.worker.v1), OS job/process-group lifecycle guard
-  │     Deterministic Rules 1–10 (crates/payguard-core), integer minor-unit arithmetic (paise),
+  ├── Persistent Rust Worker (internal/worker -> target/*/kynex.exe worker)
+  │     NDJSON stdin/stdout (kynex.worker.v1), OS job/process-group lifecycle guard
+  │     Deterministic Rules 1–10 (crates/kynex-core), integer minor-unit arithmetic (paise),
   │     permit HMAC verification, VPEB authorization-time snapshot builder (evidence.rs / jcs.rs)
-  │       └── Python AP2 Verifier (python/payguard_ap2 via stdin/stdout subprocess)
+  │       └── Python AP2 Verifier (python/kynex_ap2 via stdin/stdout subprocess)
   │             Official AP2 SDK v0.2 (commit e1ea56db72a6385bce3e5c1112b3a56ce60acb43)
   │             Required only for requests containing ap2_bundle
-  ├── External Risk Evaluator (internal/tazama, optional via PAYGUARD_TAZAMA_ENABLED=true)
+  ├── External Risk Evaluator (internal/tazama, optional via KYNEX_TAZAMA_ENABLED=true)
   │     Tazama v4.0.0 TMS HTTP + NATS adjudication/interdiction, circuit breaker, pacs.002 feedback
   ├── Simulated Payment Provider (internal/provider) + Recovery Worker (internal/recovery)
   │     Two-step durable SENT commit before external call; leased reconciliation for UNKNOWN/stale
@@ -62,13 +62,13 @@ Go API Gateway (gateway/cmd/payguard-gateway -> gateway/internal/server)
 - Zero pre-provisioned consumer accounts. `GET /v1/auth/enrollment/status` reports `initialized`/`registration_open`/`rp_id`.
 - First user enrolls via `POST /v1/auth/webauthn/register/{begin,finish}` under atomic PostgreSQL advisory lock (`pg_advisory_xact_lock`). Once ≥1 credential exists (including revoked ones), unauthenticated registration returns `403 REGISTRATION_CLOSED`.
 - Additional passkeys require an active consumer Bearer session on `POST /v1/auth/webauthn/register/{begin,finish}`.
-- `PAYGUARD_ADMIN_TOKEN` and agent credentials are strictly rejected (`403`) on consumer routes.
+- `KYNEX_ADMIN_TOKEN` and agent credentials are strictly rejected (`403`) on consumer routes.
 
 ### E. VPEB Evidence Persistence & Export
 - Explicit `server.EvidenceStore` interface wired to `*db.PostgresRepository` in `main.go` (no typed-nil, no silent in-memory fallback).
-- Startup and `/healthz` verify `payment_evidence_snapshots` and `payment_evidence_events` existence and `payguard_app` `SELECT`/`INSERT` privileges (`ready` | `schema_missing` | `unavailable` | `unconfigured`).
+- Startup and `/healthz` verify `payment_evidence_snapshots` and `payment_evidence_events` existence and `kynex_app` `SELECT`/`INSERT` privileges (`ready` | `schema_missing` | `unavailable` | `unconfigured`).
 - `GET /v1/permits/{permit_id}/evidence`, `GET /v1/payments/{tx_id}/evidence`, and `GET /v1/evidence/export` verify snapshot SHA-256, RFC 8785 canonical event chain, and owner isolation before emitting JSON (single) or NDJSON (bulk).
-- User decision section (Section G) is hydrated from real persisted `approvals` rows and `USER_CANCELLED` events (marked `HASH_ONLY` unless `PAYGUARD_EVIDENCE_SIGNING_KEY` is configured).
+- User decision section (Section G) is hydrated from real persisted `approvals` rows and `USER_CANCELLED` events (marked `HASH_ONLY` unless `KYNEX_EVIDENCE_SIGNING_KEY` is configured).
 
 ## 3. Consumer Frontend API Wiring
 
@@ -103,9 +103,9 @@ Go API Gateway (gateway/cmd/payguard-gateway -> gateway/internal/server)
 ## 5. Intentional Boundaries & Remaining Limitations
 
 - **Payment provider is simulated (`internal/provider/provider.go`):** No live bank, card, or UPI rail integration exists; `CAPTURED` state does not imply bank settlement.
-- **VPEB signing is `HASH_ONLY` by default:** Ed25519 signing activates only when `PAYGUARD_EVIDENCE_SIGNING_KEY` is explicitly configured; SHA-256 digests alone do not prevent storage-admin rewrites without signed checkpoints or external anchoring.
-- **Standalone CLI & in-memory fallback mode:** `payguard-gateway` without `PAYGUARD_DATABASE_URL` falls back to in-memory dev storage where durable endpoints (`missions`, `payments`, `merchants`, `agents`, `evidence`) explicitly return `501` rather than fabricating data.
+- **VPEB signing is `HASH_ONLY` by default:** Ed25519 signing activates only when `KYNEX_EVIDENCE_SIGNING_KEY` is explicitly configured; SHA-256 digests alone do not prevent storage-admin rewrites without signed checkpoints or external anchoring.
+- **Standalone CLI & in-memory fallback mode:** `kynex-gateway` without `KYNEX_DATABASE_URL` falls back to in-memory dev storage where durable endpoints (`missions`, `payments`, `merchants`, `agents`, `evidence`) explicitly return `501` rather than fabricating data.
 - **Admin-only subsystems intentionally not exposed to consumer UI:** Agent registration/key rotation, merchant onboarding/key management, `/v1/audit/*`, and `/v1/arena/*` remain strictly separated from consumer sessions.
-- **Tazama v4.0.0 is opt-in (`PAYGUARD_TAZAMA_ENABLED=true`):** Disabled by default in local dev; separate `tazama/docker-compose.tazama.yml` stack.
-- **Standalone `packaging/` scripts:** Remain scoped to the prototype release packaging workflow; full PostgreSQL + web stack uses `docker-compose.yml`, `scripts/db-migrate.ps1`, `payguard-gateway`, and `web/`.
+- **Tazama v4.0.0 is opt-in (`KYNEX_TAZAMA_ENABLED=true`):** Disabled by default in local dev; separate `tazama/docker-compose.tazama.yml` stack.
+- **Standalone `packaging/` scripts:** Remain scoped to the prototype release packaging workflow; full PostgreSQL + web stack uses `docker-compose.yml`, `scripts/db-migrate.ps1`, `kynex-gateway`, and `web/`.
 - **First-party file coverage:** All first-party source files across `crates/`, `gateway/`, `python/`, `db/migrations/`, `web/src/`, `scripts/`, `docs/`, and root manifests were inventoried and classified (`node_modules/`, `.git/`, `target/`, `dist/`, `.venv/`, caches excluded; real `.env` files excluded/none present in repo).

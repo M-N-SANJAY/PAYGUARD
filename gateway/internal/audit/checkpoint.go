@@ -19,7 +19,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/payguard/gateway/internal/crypto"
+	"github.com/kynex/gateway/internal/crypto"
 )
 
 // SignedCheckpoint represents an independently signed anchor of the database audit hash chain.
@@ -36,7 +36,7 @@ type SignedCheckpoint struct {
 
 func (c SignedCheckpoint) canonicalBody() map[string]any {
 	return map[string]any{
-		"schema_version":           "payguard.audit-checkpoint.v1",
+		"schema_version":           "kynex.audit-checkpoint.v1",
 		"checkpoint_id":            c.CheckpointID,
 		"seq_no":                   c.SeqNo,
 		"chain_hash_hex":           c.ChainHashHex,
@@ -84,7 +84,7 @@ func GenerateEphemeralCheckpointSigner(keyID string) (*CheckpointSigner, error) 
 func ParseCheckpointSigner(spec string) (*CheckpointSigner, error) {
 	parts := strings.SplitN(strings.TrimSpace(spec), ":", 2)
 	if len(parts) != 2 || strings.TrimSpace(parts[0]) == "" || strings.TrimSpace(parts[1]) == "" {
-		return nil, errors.New("PAYGUARD_AUDIT_CHECKPOINT_KEY must be <key_id>:<hex64_or_base64_32byte_seed>")
+		return nil, errors.New("KYNEX_AUDIT_CHECKPOINT_KEY must be <key_id>:<hex64_or_base64_32byte_seed>")
 	}
 	keyID := strings.TrimSpace(parts[0])
 	seedRaw := strings.TrimSpace(parts[1])
@@ -295,7 +295,7 @@ func (h *HTTPCheckpointStore) List(ctx context.Context) ([]SignedCheckpoint, err
 	return out, nil
 }
 
-// HeadReader reads the current audit chain head from PostgreSQL (preferring payguard_audit_verifier).
+// HeadReader reads the current audit chain head from PostgreSQL (preferring kynex_audit_verifier).
 type HeadReader interface {
 	GetAuditChainHead(ctx context.Context) (seqNo int64, lastHash [32]byte, err error)
 }

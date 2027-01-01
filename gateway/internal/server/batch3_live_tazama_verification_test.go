@@ -18,9 +18,9 @@ import (
 
 	"github.com/nats-io/nats.go"
 
-	"github.com/payguard/gateway/internal/server"
-	"github.com/payguard/gateway/internal/tazama"
-	"github.com/payguard/gateway/internal/worker"
+	"github.com/kynex/gateway/internal/server"
+	"github.com/kynex/gateway/internal/tazama"
+	"github.com/kynex/gateway/internal/worker"
 )
 
 func liveNonce() string {
@@ -31,8 +31,8 @@ func liveNonce() string {
 
 func requireLiveTazama(t *testing.T) (tmsURL, natsURL string) {
 	t.Helper()
-	if os.Getenv("PAYGUARD_TEST_LIVE_TAZAMA") != "1" {
-		t.Skip("set PAYGUARD_TEST_LIVE_TAZAMA=1 with running tazama/docker-compose.tazama.yml stack to execute")
+	if os.Getenv("KYNEX_TEST_LIVE_TAZAMA") != "1" {
+		t.Skip("set KYNEX_TEST_LIVE_TAZAMA=1 with running tazama/docker-compose.tazama.yml stack to execute")
 	}
 	cfg := tazama.ConfigFromEnv()
 	return cfg.TMSBaseURL, cfg.NATSURL
@@ -174,7 +174,7 @@ func TestLiveTazamaV4_EndToEndAndAuthorityInvariant(t *testing.T) {
 	permitIssued, _ := resp["permit_issued"].(bool)
 	t.Logf("CASE1_AUTH tx_id=%s decision=%s permit_issued=%v reason_codes=%v", txID, decision, permitIssued, resp["reason_codes"])
 
-	// Query PAYGUARD durable risk_evaluations row regardless of ALLOW/ASK_USER so we always have exact trace evidence.
+	// Query KYNEX durable risk_evaluations row regardless of ALLOW/ASK_USER so we always have exact trace evidence.
 	var (
 		evalID, tazEvalID, tazMsgID, e2eID, verdict, tazStatus, policyVer string
 		score                                                             *float64
@@ -418,7 +418,7 @@ func TestLiveTazamaV4_FailureHandling(t *testing.T) {
 		t.Logf("SEED_REAL_EVAL_ID=%s (from tx_id=%s)", realEvalID, seedTx)
 
 		// Now attach a test client to live NATS on an isolated adjudication subject.
-		isoSubj := "payguard.tazama.verify.fail." + liveNonce()
+		isoSubj := "kynex.tazama.verify.fail." + liveNonce()
 		injTC, err := tazama.NewClient(tazama.Config{
 			Enabled:             true,
 			TMSBaseURL:          tmsURL,
@@ -541,18 +541,18 @@ func TestLiveTazamaV4_FailureHandling(t *testing.T) {
 		ts := newLiveGateway(t, env, tc)
 		agentTok, mkBody := setupTx(env, "timeout")
 
-		dockerCmd(t, "pause", "payguard-tazama-event-adjudicator")
+		dockerCmd(t, "pause", "kynex-tazama-event-adjudicator")
 		paused := true
 		defer func() {
 			if paused {
-				_ = exec.Command("docker", "unpause", "payguard-tazama-event-adjudicator").Run()
+				_ = exec.Command("docker", "unpause", "kynex-tazama-event-adjudicator").Run()
 			}
 		}()
 
 		txTimeout := "TX_FAIL_TIMEOUT_" + liveNonce()
 		assertFailClosed(t, ts.URL, agentTok, env.prov.TotalCalls, txTimeout, mkBody(txTimeout), "TAZAMA_TIMEOUT")
 
-		dockerCmd(t, "unpause", "payguard-tazama-event-adjudicator")
+		dockerCmd(t, "unpause", "kynex-tazama-event-adjudicator")
 		paused = false
 		time.Sleep(1500 * time.Millisecond)
 
@@ -596,18 +596,18 @@ func TestLiveTazamaV4_FailureHandling(t *testing.T) {
 		ts := newLiveGateway(t, env, tc)
 		agentTok, mkBody := setupTx(env, "tmsdown")
 
-		dockerCmd(t, "pause", "payguard-tazama-tms")
+		dockerCmd(t, "pause", "kynex-tazama-tms")
 		paused := true
 		defer func() {
 			if paused {
-				_ = exec.Command("docker", "unpause", "payguard-tazama-tms").Run()
+				_ = exec.Command("docker", "unpause", "kynex-tazama-tms").Run()
 			}
 		}()
 
 		txDown := "TX_FAIL_TMS_DOWN_" + liveNonce()
 		assertFailClosed(t, ts.URL, agentTok, env.prov.TotalCalls, txDown, mkBody(txDown), "TAZAMA_UNAVAILABLE")
 
-		dockerCmd(t, "unpause", "payguard-tazama-tms")
+		dockerCmd(t, "unpause", "kynex-tazama-tms")
 		paused = false
 		waitHTTP200(t, tmsURL+"/health", 15*time.Second)
 
@@ -632,11 +632,11 @@ func TestLiveTazamaV4_FailureHandling(t *testing.T) {
 		env := newDurableEnv(t, server.SecurityConfig{RateLimitRPS: 1000, RateLimitBurst: 2000}, false)
 		agentTok, mkBody := setupTx(env, "natsdown")
 
-		dockerCmd(t, "pause", "payguard-tazama-nats")
+		dockerCmd(t, "pause", "kynex-tazama-nats")
 		paused := true
 		defer func() {
 			if paused {
-				_ = exec.Command("docker", "unpause", "payguard-tazama-nats").Run()
+				_ = exec.Command("docker", "unpause", "kynex-tazama-nats").Run()
 			}
 		}()
 
@@ -659,7 +659,7 @@ func TestLiveTazamaV4_FailureHandling(t *testing.T) {
 		txDown := "TX_FAIL_NATS_DOWN_" + liveNonce()
 		assertFailClosed(t, ts.URL, agentTok, env.prov.TotalCalls, txDown, mkBody(txDown), "TAZAMA_UNAVAILABLE")
 
-		dockerCmd(t, "unpause", "payguard-tazama-nats")
+		dockerCmd(t, "unpause", "kynex-tazama-nats")
 		paused = false
 		waitHTTP200(t, strings.Replace(natsURL, "nats://", "http://", 1)[:strings.LastIndex(strings.Replace(natsURL, "nats://", "http://", 1), ":")]+":8222/healthz", 15*time.Second)
 		time.Sleep(1500 * time.Millisecond)

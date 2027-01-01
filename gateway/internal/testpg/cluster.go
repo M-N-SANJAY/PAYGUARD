@@ -12,7 +12,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/payguard/gateway/internal/db"
+	"github.com/kynex/gateway/internal/db"
 )
 
 const (
@@ -95,7 +95,7 @@ func Start(t *testing.T) *Cluster {
 	logFile := filepath.Join(tmpDir, "postgres.log")
 	port := freePort(t)
 
-	initCmd := exec.Command(initdb, "-D", dataDir, "-U", "payguard_migrator", "--auth=trust", "--encoding=UTF8", "--locale=C")
+	initCmd := exec.Command(initdb, "-D", dataDir, "-U", "kynex_migrator", "--auth=trust", "--encoding=UTF8", "--locale=C")
 	if out, err := initCmd.CombinedOutput(); err != nil {
 		t.Fatalf("initdb failed: %v\n%s", err, string(out))
 	}
@@ -131,21 +131,21 @@ func Start(t *testing.T) *Cluster {
 
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	adminConn, err := pgx.Connect(ctx, fmt.Sprintf("postgres://payguard_migrator@127.0.0.1:%d/postgres?sslmode=disable", port))
+	adminConn, err := pgx.Connect(ctx, fmt.Sprintf("postgres://kynex_migrator@127.0.0.1:%d/postgres?sslmode=disable", port))
 	if err != nil {
 		t.Fatalf("connect postgres db: %v", err)
 	}
-	if _, err := adminConn.Exec(ctx, "CREATE DATABASE payguard"); err != nil {
+	if _, err := adminConn.Exec(ctx, "CREATE DATABASE kynex"); err != nil {
 		_ = adminConn.Close(ctx)
-		t.Fatalf("CREATE DATABASE payguard: %v", err)
+		t.Fatalf("CREATE DATABASE kynex: %v", err)
 	}
 	_ = adminConn.Close(ctx)
 
 	c := &Cluster{
-		MigratorDSN: fmt.Sprintf("postgres://payguard_migrator@127.0.0.1:%d/payguard?sslmode=disable", port),
-		AppDSN:      fmt.Sprintf("postgres://payguard_app:%s@127.0.0.1:%d/payguard?sslmode=disable", AppPassword, port),
-		WriterDSN:   fmt.Sprintf("postgres://payguard_audit_writer:%s@127.0.0.1:%d/payguard?sslmode=disable", WriterPassword, port),
-		VerifierDSN: fmt.Sprintf("postgres://payguard_audit_verifier:%s@127.0.0.1:%d/payguard?sslmode=disable", VerifierPassword, port),
+		MigratorDSN: fmt.Sprintf("postgres://kynex_migrator@127.0.0.1:%d/kynex?sslmode=disable", port),
+		AppDSN:      fmt.Sprintf("postgres://kynex_app:%s@127.0.0.1:%d/kynex?sslmode=disable", AppPassword, port),
+		WriterDSN:   fmt.Sprintf("postgres://kynex_audit_writer:%s@127.0.0.1:%d/kynex?sslmode=disable", WriterPassword, port),
+		VerifierDSN: fmt.Sprintf("postgres://kynex_audit_verifier:%s@127.0.0.1:%d/kynex?sslmode=disable", VerifierPassword, port),
 		MigDir:      migDir,
 		DataDir:     dataDir,
 		Port:        port,

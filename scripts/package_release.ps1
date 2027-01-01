@@ -1,4 +1,4 @@
-# Build a clean, self-contained PAYGUARD Phase 2.1 release directory and ZIP archive.
+# Build a clean, self-contained KYNEX Phase 2.1 release directory and ZIP archive.
 # Never includes target/, .venv/, .git/, caches, tests, or PDB/debug symbols.
 param(
     [string]$Version = "0.2.1-prototype"
@@ -11,9 +11,9 @@ $env:PATH = "$env:USERPROFILE\.cargo\bin;C:\Program Files\Go\bin;C:\Python313;C:
 $RepoRoot = Split-Path -Parent $PSScriptRoot
 $DistRoot = Join-Path $RepoRoot "dist"
 $StagingRoot = Join-Path $DistRoot "staging"
-$StagePkg = Join-Path $StagingRoot "PAYGUARD"
-$FinalPkg = Join-Path $DistRoot "PAYGUARD"
-$ZipPath = Join-Path $DistRoot "PAYGUARD-release-windows-amd64.zip"
+$StagePkg = Join-Path $StagingRoot "KYNEX"
+$FinalPkg = Join-Path $DistRoot "KYNEX"
+$ZipPath = Join-Path $DistRoot "KYNEX-release-windows-amd64.zip"
 
 function Get-DirBytes([string]$Path) {
     $sum = (Get-ChildItem -Force -Recurse -File $Path -ErrorAction SilentlyContinue | Measure-Object -Property Length -Sum).Sum
@@ -30,26 +30,26 @@ New-Item -ItemType Directory -Force -Path $StagePkg | Out-Null
 Write-Host "=== Building Rust release binary (opt-level=s, thin LTO, stripped) ===" -ForegroundColor Cyan
 Push-Location $RepoRoot
 try {
-    cargo build --release -p payguard-cli
+    cargo build --release -p kynex-cli
     if ($LASTEXITCODE -ne 0) { throw "cargo release build failed" }
 } finally {
     Pop-Location
 }
 
-$RustReleaseBin = Join-Path $RepoRoot "target\release\payguard.exe"
-$GoOutBin = Join-Path $StagePkg "payguard-gateway.exe"
+$RustReleaseBin = Join-Path $RepoRoot "target\release\kynex.exe"
+$GoOutBin = Join-Path $StagePkg "kynex-gateway.exe"
 
 Write-Host "=== Building Go release binary (-trimpath -ldflags='-s -w') ===" -ForegroundColor Cyan
 Push-Location (Join-Path $RepoRoot "gateway")
 try {
-    go build -trimpath -ldflags="-s -w" -o $GoOutBin ./cmd/payguard-gateway
+    go build -trimpath -ldflags="-s -w" -o $GoOutBin ./cmd/kynex-gateway
     if ($LASTEXITCODE -ne 0) { throw "go release build failed" }
 } finally {
     Pop-Location
 }
 
 Write-Host "=== Staging runtime files only ===" -ForegroundColor Cyan
-Copy-Item $RustReleaseBin (Join-Path $StagePkg "payguard.exe")
+Copy-Item $RustReleaseBin (Join-Path $StagePkg "kynex.exe")
 
 # Config, scripts, docs
 foreach ($sub in @("config", "scripts", "docs", "python")) {
@@ -70,21 +70,21 @@ foreach ($m in $tmObj.merchants) {
 }
 
 # Python AP2 adapter runtime files only (no __pycache__, no tests, no .venv)
-$StagePyPkg = Join-Path $StagePkg "python\payguard_ap2"
+$StagePyPkg = Join-Path $StagePkg "python\kynex_ap2"
 New-Item -ItemType Directory -Force -Path $StagePyPkg | Out-Null
-Get-ChildItem -File (Join-Path $RepoRoot "python\payguard_ap2") -Filter "*.py" | ForEach-Object {
+Get-ChildItem -File (Join-Path $RepoRoot "python\kynex_ap2") -Filter "*.py" | ForEach-Object {
     Copy-Item $_.FullName (Join-Path $StagePyPkg $_.Name)
 }
 Copy-Item (Join-Path $RepoRoot "packaging\python\requirements-runtime.txt") (Join-Path $StagePkg "python\requirements-runtime.txt")
 Copy-Item (Join-Path $RepoRoot "packaging\python\setup-python.ps1") (Join-Path $StagePkg "python\setup-python.ps1")
-# Rewrite package discovery path so python/pyproject.toml is self-contained inside dist/PAYGUARD/python/
+# Rewrite package discovery path so python/pyproject.toml is self-contained inside dist/KYNEX/python/
 $pyprojectText = Get-Content (Join-Path $RepoRoot "pyproject.toml") -Raw
 $pyprojectText = $pyprojectText.Replace('where = ["python"]', 'where = ["."]')
 Set-Content -Path (Join-Path $StagePkg "python\pyproject.toml") -Value $pyprojectText -NoNewline
 Copy-Item (Join-Path $RepoRoot "uv.lock") (Join-Path $StagePkg "python\uv.lock")
 
 # Generate manifest.json with SHA-256 hashes and pinned dependency metadata
-$rustItem = Get-Item (Join-Path $StagePkg "payguard.exe")
+$rustItem = Get-Item (Join-Path $StagePkg "kynex.exe")
 $goItem = Get-Item $GoOutBin
 $rustHash = (Get-FileHash $rustItem.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
 $goHash = (Get-FileHash $goItem.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
@@ -96,7 +96,7 @@ $fileList = Get-ChildItem -Recurse -File $StagePkg | Sort-Object FullName | ForE
 }
 
 $manifest = [ordered]@{
-    product              = "PAYGUARD"
+    product              = "KYNEX"
     version              = $Version
     status               = "prototype-only"
     platform             = "windows/amd64"
@@ -106,11 +106,11 @@ $manifest = [ordered]@{
     python_requirement   = "Python >=3.11 (optional; required only for AP2 verification)"
     go_dependencies      = "stdlib only (zero external modules)"
     binaries             = [ordered]@{
-        "payguard.exe" = [ordered]@{
+        "kynex.exe" = [ordered]@{
             size_bytes = $rustItem.Length
             sha256     = $rustHash
         }
-        "payguard-gateway.exe" = [ordered]@{
+        "kynex-gateway.exe" = [ordered]@{
             size_bytes = $goItem.Length
             sha256     = $goHash
         }
@@ -138,7 +138,7 @@ if ($forbidden) {
     throw "Forbidden artifacts found in staging: $names"
 }
 
-Write-Host "=== Finalizing dist/PAYGUARD and creating ZIP archive ===" -ForegroundColor Cyan
+Write-Host "=== Finalizing dist/KYNEX and creating ZIP archive ===" -ForegroundColor Cyan
 Move-Item $StagePkg $FinalPkg
 Remove-Item -Recurse -Force $StagingRoot
 Compress-Archive -Path $FinalPkg -DestinationPath $ZipPath -CompressionLevel Optimal -Force

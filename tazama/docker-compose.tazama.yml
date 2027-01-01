@@ -1,6 +1,6 @@
-# Isolated Local Tazama v4.0.0 Stack for PAYGUARD Batch 3
+# Isolated Local Tazama v4.0.0 Stack for KYNEX Batch 3
 # Pinned from official tazama-lf/tazama-stack@v4.0.0 release.
-# Database, Valkey, and NATS are strictly isolated from PAYGUARD's PostgreSQL (port 5433).
+# Database, Valkey, and NATS are strictly isolated from KYNEX's PostgreSQL (port 5433).
 #
 # Usage:
 #   powershell -ExecutionPolicy Bypass -File scripts/tazama-up.ps1
@@ -9,7 +9,7 @@
 
 services:
   tazama-valkey:
-    container_name: payguard-tazama-valkey
+    container_name: kynex-tazama-valkey
     hostname: valkey
     image: ${TAZAMA_VALKEY_IMAGE:-valkey/valkey:7.2.5}
     restart: unless-stopped
@@ -24,7 +24,7 @@ services:
       start_period: 3s
 
   tazama-postgres:
-    container_name: payguard-tazama-postgres
+    container_name: kynex-tazama-postgres
     hostname: core-postgres
     image: ${TAZAMA_POSTGRES_IMAGE:-postgres:18}
     restart: unless-stopped
@@ -46,7 +46,7 @@ services:
       start_period: 15s
 
   tazama-nats:
-    container_name: payguard-tazama-nats
+    container_name: kynex-tazama-nats
     hostname: nats
     image: ${TAZAMA_NATS_IMAGE:-nats:2.10.24-alpine}
     restart: unless-stopped
@@ -64,7 +64,7 @@ services:
       start_period: 3s
 
   tazama-tms-service:
-    container_name: payguard-tazama-tms
+    container_name: kynex-tazama-tms
     image: tazamaorg/tms-service:${TAZAMA_VERSION:-4.0.0}
     restart: unless-stopped
     ports:
@@ -116,7 +116,7 @@ services:
       start_period: 10s
 
   tazama-event-director:
-    container_name: payguard-tazama-event-director
+    container_name: kynex-tazama-event-director
     image: tazamaorg/event-director:${TAZAMA_VERSION:-4.0.0}
     restart: unless-stopped
     environment:
@@ -156,7 +156,7 @@ services:
       - tazama_net
 
   tazama-event-flow:
-    container_name: payguard-tazama-event-flow
+    container_name: kynex-tazama-event-flow
     image: tazamaorg/event-flow:${TAZAMA_VERSION:-4.0.0}
     restart: unless-stopped
     environment:
@@ -207,7 +207,7 @@ services:
       - tazama_net
 
   tazama-rule-901:
-    container_name: payguard-tazama-rule-901
+    container_name: kynex-tazama-rule-901
     image: tazamaorg/rule-901:${TAZAMA_VERSION:-4.0.0}
     restart: unless-stopped
     environment:
@@ -247,7 +247,7 @@ services:
       - tazama_net
 
   tazama-rule-902:
-    container_name: payguard-tazama-rule-902
+    container_name: kynex-tazama-rule-902
     image: tazamaorg/rule-902:${TAZAMA_VERSION:-4.0.0}
     restart: unless-stopped
     environment:
@@ -287,7 +287,7 @@ services:
       - tazama_net
 
   tazama-typology-processor:
-    container_name: payguard-tazama-typology-processor
+    container_name: kynex-tazama-typology-processor
     image: tazamaorg/typology-processor:${TAZAMA_VERSION:-4.0.0}
     restart: unless-stopped
     environment:
@@ -328,7 +328,7 @@ services:
       - tazama_net
 
   tazama-event-adjudicator:
-    container_name: payguard-tazama-event-adjudicator
+    container_name: kynex-tazama-event-adjudicator
     image: tazamaorg/event-adjudicator:${TAZAMA_VERSION:-4.0.0}
     restart: unless-stopped
     environment:
@@ -377,9 +377,9 @@ services:
     networks:
       - tazama_net
 
-  # Decodes internal FRMSMessage protobuf from event-adjudicator and emits JSON CMSRequest to PAYGUARD.
+  # Decodes internal FRMSMessage protobuf from event-adjudicator and emits JSON CMSRequest to KYNEX.
   tazama-relay-ea:
-    container_name: payguard-tazama-relay-ea
+    container_name: kynex-tazama-relay-ea
     image: tazamaorg/relay-service-integration-nats:${TAZAMA_VERSION:-4.0.0}
     restart: unless-stopped
     environment:
@@ -391,7 +391,7 @@ services:
       DESTINATION_TRANSPORT_URL: nats:4222
       OUTPUT_TO_JSON: "true"
       CONSUMER_STREAM: investigation-service
-      PRODUCER_STREAM: ${TAZAMA_ADJUDICATION_SUBJECT:-payguard.tazama.adjudication}
+      PRODUCER_STREAM: ${TAZAMA_ADJUDICATION_SUBJECT:-kynex.tazama.adjudication}
       APM_ACTIVE: "false"
       APM_SERVICE_NAME: relay-service-ea
       LOG_LEVEL: ${TAZAMA_LOG_LEVEL:-info}
@@ -403,9 +403,9 @@ services:
     networks:
       - tazama_net
 
-  # Decodes internal FRMSMessage protobuf from typology-processor interdictions and emits JSON to PAYGUARD.
+  # Decodes internal FRMSMessage protobuf from typology-processor interdictions and emits JSON to KYNEX.
   tazama-relay-tp:
-    container_name: payguard-tazama-relay-tp
+    container_name: kynex-tazama-relay-tp
     image: tazamaorg/relay-service-integration-nats:${TAZAMA_VERSION:-4.0.0}
     restart: unless-stopped
     environment:
@@ -417,7 +417,7 @@ services:
       DESTINATION_TRANSPORT_URL: nats:4222
       OUTPUT_TO_JSON: "true"
       CONSUMER_STREAM: interdiction-service-tp
-      PRODUCER_STREAM: ${TAZAMA_INTERDICTION_SUBJECT:-payguard.tazama.interdiction}
+      PRODUCER_STREAM: ${TAZAMA_INTERDICTION_SUBJECT:-kynex.tazama.interdiction}
       APM_ACTIVE: "false"
       APM_SERVICE_NAME: relay-service-tp
       LOG_LEVEL: ${TAZAMA_LOG_LEVEL:-info}

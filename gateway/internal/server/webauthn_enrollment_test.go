@@ -17,10 +17,10 @@ import (
 
 	"github.com/fxamacker/cbor/v2"
 
-	"github.com/payguard/gateway/internal/crypto"
-	"github.com/payguard/gateway/internal/db"
-	"github.com/payguard/gateway/internal/evidence"
-	"github.com/payguard/gateway/internal/server"
+	"github.com/kynex/gateway/internal/crypto"
+	"github.com/kynex/gateway/internal/db"
+	"github.com/kynex/gateway/internal/evidence"
+	"github.com/kynex/gateway/internal/server"
 )
 
 type testPasskey struct {
@@ -150,7 +150,7 @@ func TestEnrollmentBootstrapLockAdminSeparationAndEvidenceExport(t *testing.T) {
 
 	// 2. Cancelled registration begin does not lock out retry.
 	resp, _, raw = doHTTPJSON(t, ts, http.MethodPost, "/v1/auth/webauthn/register/begin", "", map[string]any{
-		"username":     "owner@payguard.dev",
+		"username":     "owner@kynex.dev",
 		"display_name": "Primary Owner",
 	}, nil)
 	if resp.StatusCode != http.StatusOK {
@@ -159,7 +159,7 @@ func TestEnrollmentBootstrapLockAdminSeparationAndEvidenceExport(t *testing.T) {
 
 	// 3. Complete initial owner bootstrap enrollment.
 	resp, body, raw = doHTTPJSON(t, ts, http.MethodPost, "/v1/auth/webauthn/register/begin", "", map[string]any{
-		"username":     "owner@payguard.dev",
+		"username":     "owner@kynex.dev",
 		"display_name": "Primary Owner",
 	}, nil)
 	if resp.StatusCode != http.StatusOK {
@@ -184,7 +184,7 @@ func TestEnrollmentBootstrapLockAdminSeparationAndEvidenceExport(t *testing.T) {
 	if resp.StatusCode != http.StatusOK || body["initialized"] != true || body["registration_open"] != false {
 		t.Fatalf("expected locked status: %d %s", resp.StatusCode, raw)
 	}
-	for _, target := range []string{"second@payguard.dev", "owner@payguard.dev"} {
+	for _, target := range []string{"second@kynex.dev", "owner@kynex.dev"} {
 		resp, body, raw = doHTTPJSON(t, ts, http.MethodPost, "/v1/auth/webauthn/register/begin", "", map[string]any{
 			"username":     target,
 			"display_name": "Attempt",
@@ -194,7 +194,7 @@ func TestEnrollmentBootstrapLockAdminSeparationAndEvidenceExport(t *testing.T) {
 		}
 	}
 
-	// 5. PAYGUARD_ADMIN_TOKEN must be rejected for consumer auth/registration/evidence.
+	// 5. KYNEX_ADMIN_TOKEN must be rejected for consumer auth/registration/evidence.
 	resp, _, raw = doHTTPJSON(t, ts, http.MethodPost, "/v1/auth/webauthn/register/begin", testAdminToken, map[string]any{}, nil)
 	if resp.StatusCode != http.StatusForbidden {
 		t.Fatalf("admin token must be rejected on register/begin, got %d %s", resp.StatusCode, raw)
@@ -210,7 +210,7 @@ func TestEnrollmentBootstrapLockAdminSeparationAndEvidenceExport(t *testing.T) {
 
 	// 6. Authenticated owner cannot register for another username, CAN add a second unique passkey, cannot duplicate.
 	resp, _, raw = doHTTPJSON(t, ts, http.MethodPost, "/v1/auth/webauthn/register/begin", sessTok, map[string]any{
-		"username": "other@payguard.dev",
+		"username": "other@kynex.dev",
 	}, nil)
 	if resp.StatusCode != http.StatusForbidden {
 		t.Fatalf("expected 403 for mismatched username on authenticated register/begin, got %d %s", resp.StatusCode, raw)
@@ -246,7 +246,7 @@ func TestEnrollmentBootstrapLockAdminSeparationAndEvidenceExport(t *testing.T) {
 
 	// 7. Sign-in with pk1 -> session restoration -> rotation -> expiry -> logout -> revoked passkey blocked.
 	resp, body, raw = doHTTPJSON(t, ts, http.MethodPost, "/v1/auth/webauthn/login/begin", "", map[string]any{
-		"username": "owner@payguard.dev",
+		"username": "owner@kynex.dev",
 	}, nil)
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("login/begin failed: %d %s", resp.StatusCode, raw)
@@ -262,7 +262,7 @@ func TestEnrollmentBootstrapLockAdminSeparationAndEvidenceExport(t *testing.T) {
 	loginTok := body["session_token"].(string)
 
 	resp, body, raw = doHTTPJSON(t, ts, http.MethodGet, "/v1/auth/session", loginTok, nil, nil)
-	if resp.StatusCode != http.StatusOK || body["username"] != "owner@payguard.dev" || body["display_name"] != "Primary Owner" {
+	if resp.StatusCode != http.StatusOK || body["username"] != "owner@kynex.dev" || body["display_name"] != "Primary Owner" {
 		t.Fatalf("session restoration failed: %d %s", resp.StatusCode, raw)
 	}
 
@@ -306,7 +306,7 @@ func TestEnrollmentPostgresPersistenceAndAuthenticatedEvidenceExport(t *testing.
 
 	// 2. Register first consumer account via real WebAuthn ceremony.
 	st, body, raw = env.doJSON(http.MethodPost, "/v1/auth/webauthn/register/begin", "", map[string]any{
-		"username":     "pgowner@payguard.dev",
+		"username":     "pgowner@kynex.dev",
 		"display_name": "PG Owner",
 	})
 	if st != http.StatusOK {
@@ -335,7 +335,7 @@ func TestEnrollmentPostgresPersistenceAndAuthenticatedEvidenceExport(t *testing.
 
 	// 4. Subsequent unauthenticated registration fails closed.
 	st, body, raw = env.doJSON(http.MethodPost, "/v1/auth/webauthn/register/begin", "", map[string]any{
-		"username":     "pgsecond@payguard.dev",
+		"username":     "pgsecond@kynex.dev",
 		"display_name": "Second",
 	})
 	if st != http.StatusForbidden || body["error_code"] != "REGISTRATION_CLOSED" {
@@ -490,7 +490,7 @@ func TestCORSDevDefaultsPreflightStrictOriginsAndWebAuthnFlow(t *testing.T) {
 	for _, bad := range badOrigins {
 		for _, method := range []string{http.MethodOptions, http.MethodPost} {
 			resp, body, raw := doOriginReq(method, "/v1/auth/webauthn/register/begin", bad, "", map[string]any{
-				"username":     "bad@payguard.dev",
+				"username":     "bad@kynex.dev",
 				"display_name": "Bad Origin",
 			}, nil)
 			if resp.StatusCode != http.StatusForbidden || body["error_code"] != "ORIGIN_NOT_ALLOWED" {
@@ -508,7 +508,7 @@ func TestCORSDevDefaultsPreflightStrictOriginsAndWebAuthnFlow(t *testing.T) {
 		t.Fatalf("enrollment/status failed: %d %s", resp.StatusCode, raw)
 	}
 	resp, body, raw = doOriginReq(http.MethodPost, "/v1/auth/webauthn/register/begin", "http://localhost:5173", "", map[string]any{
-		"username":     "corsowner@payguard.dev",
+		"username":     "corsowner@kynex.dev",
 		"display_name": "CORS Owner",
 	}, nil)
 	if resp.StatusCode != http.StatusOK || resp.Header.Get("Access-Control-Allow-Origin") != "http://localhost:5173" {
@@ -526,7 +526,7 @@ func TestCORSDevDefaultsPreflightStrictOriginsAndWebAuthnFlow(t *testing.T) {
 
 	// 5. Subsequent public registration remains locked even from approved origin.
 	resp, body, raw = doOriginReq(http.MethodPost, "/v1/auth/webauthn/register/begin", "http://localhost:5173", "", map[string]any{
-		"username":     "second@payguard.dev",
+		"username":     "second@kynex.dev",
 		"display_name": "Second",
 	}, nil)
 	if resp.StatusCode != http.StatusForbidden || body["error_code"] != "REGISTRATION_CLOSED" {
@@ -557,7 +557,7 @@ func TestCORSDevDefaultsPreflightStrictOriginsAndWebAuthnFlow(t *testing.T) {
 	}
 	defer prodResp.Body.Close()
 	if prodResp.StatusCode != http.StatusForbidden {
-		t.Fatalf("production mode without PAYGUARD_CORS_ALLOWED_ORIGINS must reject localhost origin with 403, got %d", prodResp.StatusCode)
+		t.Fatalf("production mode without KYNEX_CORS_ALLOWED_ORIGINS must reject localhost origin with 403, got %d", prodResp.StatusCode)
 	}
 
 	// 8. ValidateOrigin strictly rejects wildcards and malformed entries.

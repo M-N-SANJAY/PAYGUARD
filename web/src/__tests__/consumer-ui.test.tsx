@@ -16,7 +16,7 @@ function renderAt(path: string, initialMode: 'dev_preview' | 'live' = 'dev_previ
   );
 }
 
-describe('PAYGUARD Consumer UI baseline', () => {
+describe('KYNEX Consumer UI baseline', () => {
   beforeEach(() => {
     window.sessionStorage.clear();
     setSessionToken(null);
@@ -94,7 +94,7 @@ describe('PAYGUARD Consumer UI baseline', () => {
 
   it('renders Critical Security Block with ZERO approve/override actions', () => {
     renderAt('/security-block/PG-2026-08409');
-    expect(screen.getByRole('heading', { name: /PAYGUARD blocked this payment/i })).toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: /KYNEX blocked this payment/i })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: /Revoke assistant access/i })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: /View security details/i })).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /approve/i })).not.toBeInTheDocument();
@@ -103,7 +103,7 @@ describe('PAYGUARD Consumer UI baseline', () => {
 
   it('redirects a hard-blocked txId opened on /decisions/:txId to Hard Block screen', async () => {
     renderAt('/decisions/PG-2026-08409');
-    expect(await screen.findByRole('heading', { name: /PAYGUARD blocked this payment/i })).toBeInTheDocument();
+    expect(await screen.findByRole('heading', { name: /KYNEX blocked this payment/i })).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /approve/i })).not.toBeInTheDocument();
   });
 
@@ -120,7 +120,8 @@ describe('PAYGUARD Consumer UI baseline', () => {
   });
 
   it('handles Export Activity 501 EVIDENCE_STORE_UNCONFIGURED honestly in live mode without fake checksums', async () => {
-    window.sessionStorage.setItem('payguard_session_token', 'pg_sess_live_test');
+    setSessionToken('pg_sess_live_test');
+    expect(window.sessionStorage.getItem('kynex_session_token')).toBeNull();
     const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
       const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
       if (url.includes('/v1/auth/session')) {
@@ -128,7 +129,7 @@ describe('PAYGUARD Consumer UI baseline', () => {
           JSON.stringify({
             session_id: 'sess-live-1',
             user_id: 'user-1',
-            username: 'owner@payguard.dev',
+            username: 'owner@kynex.dev',
             display_name: 'Primary Owner',
             auth_method: 'WEBAUTHN_PASSKEY',
             created_at: '2026-12-30T10:00:00Z',
@@ -169,7 +170,8 @@ describe('PAYGUARD Consumer UI baseline', () => {
   });
 
   it('supports live bulk NDJSON, single JSON partial, and empty 204 export states', async () => {
-    window.sessionStorage.setItem('payguard_session_token', 'pg_sess_live_test');
+    setSessionToken('pg_sess_live_test');
+    expect(window.sessionStorage.getItem('kynex_session_token')).toBeNull();
     let resolveExport!: (res: Response) => void;
     const pendingExport = new Promise<Response>((res) => {
       resolveExport = res;
@@ -183,7 +185,7 @@ describe('PAYGUARD Consumer UI baseline', () => {
           JSON.stringify({
             session_id: 'sess-live-2',
             user_id: 'user-1',
-            username: 'owner@payguard.dev',
+            username: 'owner@kynex.dev',
             display_name: 'Primary Owner',
             auth_method: 'WEBAUTHN_PASSKEY',
             created_at: '2026-12-30T10:00:00Z',
@@ -195,7 +197,7 @@ describe('PAYGUARD Consumer UI baseline', () => {
       if (url.includes('/v1/evidence/export') && url.includes('dry_run=true')) {
         return new Response(
           JSON.stringify({
-            schema_version: 'payguard.vpeb.v1',
+            schema_version: 'kynex.vpeb.v1',
             record_count: 2,
             format: 'ndjson',
             completeness_summary: 'COMPLETE',
@@ -238,15 +240,15 @@ describe('PAYGUARD Consumer UI baseline', () => {
     expect(within(dialog).getByText(/Preparing verifiable evidence export/i)).toBeInTheDocument();
 
     resolveExport(
-      new Response('{"schema_version":"payguard.vpeb.v1"}\n{"schema_version":"payguard.vpeb.v1"}\n', {
+      new Response('{"schema_version":"kynex.vpeb.v1"}\n{"schema_version":"kynex.vpeb.v1"}\n', {
         status: 200,
         headers: {
           'Content-Type': 'application/x-ndjson',
-          'Content-Disposition': 'attachment; filename="PAYGUARD_EVIDENCE_20261201_20261230.ndjson"',
-          'X-Payguard-Export-Format': 'ndjson',
-          'X-Payguard-Record-Count': '2',
-          'X-Payguard-Completeness-Summary': 'COMPLETE',
-          'X-Payguard-Signing-Status': 'HASH_ONLY',
+          'Content-Disposition': 'attachment; filename="KYNEX_EVIDENCE_20261201_20261230.ndjson"',
+          'X-Kynex-Export-Format': 'ndjson',
+          'X-Kynex-Record-Count': '2',
+          'X-Kynex-Completeness-Summary': 'COMPLETE',
+          'X-Kynex-Signing-Status': 'HASH_ONLY',
         },
       }),
     );
@@ -256,7 +258,7 @@ describe('PAYGUARD Consumer UI baseline', () => {
     });
     expect(screen.getByRole('link', { name: /Download NDJSON evidence/i })).toHaveAttribute(
       'download',
-      'PAYGUARD_EVIDENCE_20261201_20261230.ndjson',
+      'KYNEX_EVIDENCE_20261201_20261230.ndjson',
     );
 
     // Switch scope -> empty 204 state
@@ -280,7 +282,7 @@ describe('PAYGUARD Consumer UI baseline', () => {
       ['/decisions', /Decision inbox/i],
       ['/protection', /Protection center/i],
       ['/settings', /Settings/i],
-      ['/auth', /Sign in to PAYGUARD/i],
+      ['/auth', /Sign in to KYNEX/i],
     ];
     for (const [path, heading] of routes) {
       const { unmount } = renderAt(path);
@@ -332,7 +334,7 @@ describe('PAYGUARD Consumer UI baseline', () => {
       }),
     );
     const first = renderAt('/auth', 'live');
-    expect(await screen.findByRole('heading', { name: /Set up PAYGUARD account/i })).toBeInTheDocument();
+    expect(await screen.findByRole('heading', { name: /Set up KYNEX account/i })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: /Create initial account & passkey/i })).toBeInTheDocument();
     first.unmount();
 
@@ -350,7 +352,8 @@ describe('PAYGUARD Consumer UI baseline', () => {
 
   it('restores both session and user identity on reload and exposes Add passkey in Settings', async () => {
     window.localStorage?.clear();
-    window.sessionStorage.setItem('payguard_session_token', 'pg_sess_restored');
+    setSessionToken('pg_sess_restored');
+    expect(window.sessionStorage.getItem('kynex_session_token')).toBeNull();
 
     vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
       const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
@@ -359,7 +362,7 @@ describe('PAYGUARD Consumer UI baseline', () => {
           JSON.stringify({
             session_id: 'sess-restored-1',
             user_id: 'user-1',
-            username: 'owner@payguard.dev',
+            username: 'owner@kynex.dev',
             display_name: 'Primary Owner',
             auth_method: 'WEBAUTHN_PASSKEY',
             created_at: '2026-12-30T10:00:00Z',
@@ -391,13 +394,14 @@ describe('PAYGUARD Consumer UI baseline', () => {
     });
 
     renderAt('/settings', 'live');
-    expect(await screen.findByText(/Primary Owner \(owner@payguard.dev\)/)).toBeInTheDocument();
+    expect(await screen.findByText(/Primary Owner \(owner@kynex.dev\)/)).toBeInTheDocument();
     expect(screen.getByRole('button', { name: /Add passkey/i })).toBeInTheDocument();
     expect(window.localStorage?.length ?? 0).toBe(0);
   });
 
   it('hydrates live merchants, agents, and pending payments and sends real cancel/approval requests', async () => {
-    window.sessionStorage.setItem('payguard_session_token', 'pg_sess_conn_test');
+    setSessionToken('pg_sess_conn_test');
+    expect(window.sessionStorage.getItem('kynex_session_token')).toBeNull();
     const calls: Array<{ url: string; method: string; body?: string }> = [];
 
     vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
@@ -410,7 +414,7 @@ describe('PAYGUARD Consumer UI baseline', () => {
           JSON.stringify({
             session_id: 'sess-conn',
             user_id: 'user-1',
-            username: 'alice@payguard.dev',
+            username: 'alice@kynex.dev',
             display_name: 'Alice',
             auth_method: 'WEBAUTHN_PASSKEY',
             created_at: '2026-12-30T10:00:00Z',

@@ -15,7 +15,7 @@ import subprocess
 import time
 from pathlib import Path
 
-from payguard_ap2.fixtures import (
+from kynex_ap2.fixtures import (
     build_autonomous_ap2_bundle,
     build_direct_ap2_bundle,
     default_concert_ticket_line_item,
@@ -24,7 +24,7 @@ from payguard_ap2.fixtures import (
 )
 
 WORKSPACE_ROOT = Path(__file__).resolve().parent.parent
-CLI_BIN = WORKSPACE_ROOT / "target" / "debug" / "payguard.exe"
+CLI_BIN = WORKSPACE_ROOT / "target" / "debug" / "kynex.exe"
 AP2_FIXTURES = WORKSPACE_ROOT / "fixtures" / "ap2"
 
 
@@ -162,7 +162,7 @@ def test_e2e_autonomous_ap2_verified_but_4pct_drift_asks_user(tmp_path: Path) ->
 
 
 def test_e2e_autonomous_ap2_exceeding_mission_limit_blocked(tmp_path: Path) -> None:
-    # AP2 OpenPaymentMandate permits ₹2,500, but PAYGUARD MISSION_001 caps ₹1,600 / ₹800 per item.
+    # AP2 OpenPaymentMandate permits ₹2,500, but KYNEX MISSION_001 caps ₹1,600 / ₹800 per item.
     iat, now, exp = _runtime_window()
     bundle = build_autonomous_ap2_bundle(
         request_id="req-e2e-over-mission",

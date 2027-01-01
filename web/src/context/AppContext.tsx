@@ -15,13 +15,25 @@ import type {
   ConsumerMerchantView,
   GatewayHealth,
   MissionView,
+  PaymentAttemptView,
   RiskHealth,
   SessionView,
   UserSummary,
 } from '../types/api';
-import type { ActivityRecord, AppMode, AssistantSummary, TrustedMerchantSummary } from '../types/domain';
+import type { ActivityRecord, AppMode, AssistantSummary, LiveSyncStatus, TrustedMerchantSummary } from '../types/domain';
 
-const MODE_KEY = 'payguard_ui_mode';
+function sortActivityNewestFirst(records: ActivityRecord[]): ActivityRecord[] {
+  return [...records].sort((a, b) => {
+    const ta = Date.parse(a.timestamp_iso);
+    const tb = Date.parse(b.timestamp_iso);
+    if (Number.isNaN(ta) && Number.isNaN(tb)) return 0;
+    if (Number.isNaN(ta)) return 1;
+    if (Number.isNaN(tb)) return -1;
+    return tb - ta;
+  });
+}
+
+const MODE_KEY = 'kynex_ui_mode';
 
 function readInitialMode(): AppMode {
   try {
@@ -59,6 +71,7 @@ export interface AppContextValue {
   refreshMerchants: () => Promise<void>;
 
   activity: ActivityRecord[];
+  liveSyncStatus: LiveSyncStatus;
   refreshActivity: () => Promise<void>;
   updateActivityRecord: (txId: string, updater: (prev: ActivityRecord) => ActivityRecord) => void;
   addLookedUpActivity: (record: ActivityRecord) => void;
@@ -92,6 +105,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode; initialMode?: Ap
   const [liveMerchants, setLiveMerchants] = useState<ConsumerMerchantView[]>([]);
   const [fixtureActivity, setFixtureActivity] = useState<ActivityRecord[]>(FIXTURE_ACTIVITY);
   const [liveActivityCache, setLiveActivityCache] = useState<ActivityRecord[]>([]);
+  const [liveSyncStatus, setLiveSyncStatus] = useState<LiveSyncStatus>('disconnected');
   const [revokedLiveAgents, setRevokedLiveAgents] = useState<Set<string>>(new Set());
 
   const [gatewayHealth, setGatewayHealth] = useState<GatewayHealth | null>(null);
@@ -179,13 +193,21 @@ export const AppProvider: React.FC<{ children: React.ReactNode; initialMode?: Ap
     }
   }, [mode]);
 
+  const upsertPaymentAttempt = useCallback((att: PaymentAttemptView) => {
+    const mapped = mapPaymentAttemptToActivity(att);
+    setLiveActivityCache((prev) => {
+      const rest = prev.filter((r) => r.tx_id !== mapped.tx_id);
+      return sortActivityNewestFirst([mapped, ...rest]);
+    });
+  }, []);
+
   const refreshActivity = useCallback(async () => {
     if (mode !== 'live' || !getSessionToken()) {
       return;
     }
     try {
       const list = await paymentService.listPayments();
-      setLiveActivityCache(list.map(mapPaymentAttemptToActivity));
+      setLiveActivityCache(sortActivityNewestFirst(list.map(mapPaymentAttemptToActivity)));
     } catch {
       // Keep existing cache if endpoint is unavailable (e.g. in-memory fallback gateway)
     }
@@ -226,6 +248,122 @@ export const AppProvider: React.FC<{ children: React.ReactNode; initialMode?: Ap
     }
   }, [mode, refreshSession, refreshMissions, refreshActivity, refreshMerchants, refreshAssistants, refreshHealth]);
 
+  const isAuthenticated = !!session || (mode === 'live' && !!getSessionToken());
+
+  // Real-time owner-scoped SSE activity feed with bounded backoff & polling fallback.
+  useEffect(() => {
+    if (mode !== 'live' || !isAuthenticated || !getSessionToken()) {
+      setLiveSyncStatus('disconnected');
+      return;
+    }
+
+    let cancelled = false;
+    let attempt = 0;
+    let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+    let pollTimer: ReturnType<typeof setInterval> | null = null;
+    let activeController: AbortController | null = null;
+
+    const clearPoll = () => {
+      if (pollTimer !== null) {
+        clearInterval(pollTimer);
+        pollTimer = null;
+      }
+    };
+
+    const startPollingFallback = (intervalMs: number, driveStatus: boolean) => {
+      clearPoll();
+      pollTimer = setInterval(() => {
+        if (cancelled || !getSessionToken()) return;
+        paymentService
+          .listPayments()
+          .then((list) => {
+            if (cancelled) return;
+            setLiveActivityCache(sortActivityNewestFirst(list.map(mapPaymentAttemptToActivity)));
+            if (driveStatus) setLiveSyncStatus('connected');
+          })
+          .catch(() => {
+            if (cancelled) return;
+            if (driveStatus) setLiveSyncStatus('reconnecting');
+          });
+      }, intervalMs);
+    };
+
+    const scheduleReconnect = () => {
+      if (cancelled || !getSessionToken()) {
+        setLiveSyncStatus('disconnected');
+        return;
+      }
+      const delays = [1500, 3000, 5000];
+      const delay = delays[Math.min(attempt, delays.length - 1)];
+      attempt += 1;
+      setLiveSyncStatus('reconnecting');
+      void refreshActivity();
+      reconnectTimer = setTimeout(() => {
+        void connectStream();
+      }, delay);
+    };
+
+    const connectStream = async () => {
+      if (cancelled || !getSessionToken()) {
+        setLiveSyncStatus('disconnected');
+        return;
+      }
+      const controller = new AbortController();
+      activeController = controller;
+      try {
+        const outcome = await paymentService.streamPayments(
+          {
+            onConnected: () => {
+              if (cancelled) return;
+              attempt = 0;
+              setLiveSyncStatus('connected');
+              startPollingFallback(10000, false);
+            },
+            onPaymentUpdated: (att) => {
+              if (cancelled) return;
+              upsertPaymentAttempt(att);
+              const upper = att.state.toUpperCase();
+              if (['HELD', 'SUCCEEDED', 'FAILED', 'ABORTED', 'EXPIRED'].includes(upper)) {
+                void refreshMissions();
+              }
+            },
+            onSessionExpired: () => {
+              if (cancelled) return;
+              setLiveSyncStatus('disconnected');
+              clearPoll();
+            },
+          },
+          controller.signal,
+        );
+        if (cancelled) return;
+        if (outcome === 'unauthorized') {
+          setLiveSyncStatus('disconnected');
+          clearPoll();
+          return;
+        }
+        if (outcome === 'unsupported') {
+          // Environment or mock lacks text/event-stream; fall back to clean polling.
+          setLiveSyncStatus('connected');
+          startPollingFallback(2500, true);
+          return;
+        }
+        scheduleReconnect();
+      } catch {
+        if (cancelled || controller.signal.aborted) return;
+        scheduleReconnect();
+      }
+    };
+
+    void connectStream();
+
+    return () => {
+      cancelled = true;
+      if (reconnectTimer !== null) clearTimeout(reconnectTimer);
+      clearPoll();
+      activeController?.abort();
+    };
+  }, [mode, isAuthenticated, refreshActivity, refreshMissions, upsertPaymentAttempt]);
+
   const setAuthenticatedSession = useCallback(
     (nextUser: UserSummary, nextSession: SessionView, token: string) => {
       setSessionToken(token);
@@ -252,6 +390,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode; initialMode?: Ap
     setLiveAgents(null);
     setLiveMerchants([]);
     setLiveActivityCache([]);
+    setLiveSyncStatus('disconnected');
   }, []);
 
   const missions = mode === 'live' ? liveMissions : fixtureMissions;
@@ -390,7 +529,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode; initialMode?: Ap
   const addLookedUpActivity = useCallback((record: ActivityRecord) => {
     setLiveActivityCache((prev) => {
       const filtered = prev.filter((r) => r.tx_id !== record.tx_id);
-      return [record, ...filtered];
+      return sortActivityNewestFirst([record, ...filtered]);
     });
   }, []);
 
@@ -409,7 +548,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode; initialMode?: Ap
     setMode,
     session,
     user,
-    isAuthenticated: !!session || (mode === 'live' && !!getSessionToken()),
+    isAuthenticated,
     sessionExpiredMessage,
     clearSessionExpiredMessage: () => setSessionExpiredMessage(null),
     setAuthenticatedSession,
@@ -426,6 +565,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode; initialMode?: Ap
     merchants,
     refreshMerchants,
     activity,
+    liveSyncStatus,
     refreshActivity,
     updateActivityRecord,
     addLookedUpActivity,

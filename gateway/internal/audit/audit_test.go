@@ -14,11 +14,11 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/payguard/gateway/internal/audit"
-	"github.com/payguard/gateway/internal/crypto"
-	"github.com/payguard/gateway/internal/db"
-	"github.com/payguard/gateway/internal/logging"
-	"github.com/payguard/gateway/internal/testpg"
+	"github.com/kynex/gateway/internal/audit"
+	"github.com/kynex/gateway/internal/crypto"
+	"github.com/kynex/gateway/internal/db"
+	"github.com/kynex/gateway/internal/logging"
+	"github.com/kynex/gateway/internal/testpg"
 )
 
 func seedAuditEvents(t *testing.T, repo *db.PostgresRepository, count int) {
@@ -270,7 +270,7 @@ func TestHTTPCheckpointStoreSeparation(t *testing.T) {
 func TestSecretRedactionLogger(t *testing.T) {
 	var buf bytes.Buffer
 	logger := logging.NewRedactingLogger(&buf, "", 0)
-	logger.Printf("Authorization: Bearer super_secret_token_xyz pg_sess_abc123 pg_agt_def456 pg_wrk_7890 hmac_tag_hex=deadbeef0123 postgres://user:myS3cr3tPW@127.0.0.1:5432/payguard")
+	logger.Printf("Authorization: Bearer super_secret_token_xyz pg_sess_abc123 pg_agt_def456 pg_wrk_7890 hmac_tag_hex=deadbeef0123 postgres://user:myS3cr3tPW@127.0.0.1:5432/kynex")
 	out := buf.String()
 	for _, secret := range []string{"super_secret_token_xyz", "abc123", "def456", "7890", "deadbeef0123", "myS3cr3tPW"} {
 		if strings.Contains(out, secret) {

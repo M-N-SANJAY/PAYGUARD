@@ -4,6 +4,7 @@ import (
 	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
+	"crypto/subtle"
 	"encoding/base64"
 	"encoding/hex"
 	"errors"
@@ -37,13 +38,13 @@ const (
 func (p KeyPurpose) EnvVar() string {
 	switch p {
 	case PurposeAgentAuth:
-		return "PAYGUARD_AGENT_AUTH_KEY"
+		return "KYNEX_AGENT_AUTH_KEY"
 	case PurposeApprovalSign:
-		return "PAYGUARD_APPROVAL_SIGNING_KEY"
+		return "KYNEX_APPROVAL_SIGNING_KEY"
 	case PurposePermitSign:
-		return "PAYGUARD_PERMIT_SIGNING_KEY"
+		return "KYNEX_PERMIT_SIGNING_KEY"
 	case PurposeDataEncryption:
-		return "PAYGUARD_DATA_ENCRYPTION_KEY"
+		return "KYNEX_DATA_ENCRYPTION_KEY"
 	default:
 		return ""
 	}
@@ -66,16 +67,16 @@ func (p KeyPurpose) ShortName() string {
 
 var (
 	validKeyIDRe            = regexp.MustCompile(`^[A-Za-z0-9._-]{3,64}$`)
-	forbiddenFixtureLiteral = []byte("payguard-test-fixture-key-000000")
+	forbiddenFixtureLiteral = []byte("kynex-test-fixture-key-000000000")
 
-	ErrInvalidRuntimeMode     = errors.New("invalid PAYGUARD_ENV value; expected 'production' or 'development'")
+	ErrInvalidRuntimeMode     = errors.New("invalid KYNEX_ENV value; expected 'production' or 'development'")
 	ErrMissingRequiredKey     = errors.New("missing required production cryptographic key")
 	ErrInvalidKeySpec         = errors.New("invalid key specification")
 	ErrForbiddenWeakOrFixture = errors.New("forbidden weak or fixture key rejected")
 	ErrKeyNotFound            = errors.New("key not found in keyring")
 )
 
-// ParseRuntimeMode strictly parses PAYGUARD_ENV without silent fallback on unknown values.
+// ParseRuntimeMode strictly parses KYNEX_ENV without silent fallback on unknown values.
 func ParseRuntimeMode(raw string) (RuntimeMode, error) {
 	switch strings.ToLower(strings.TrimSpace(raw)) {
 	case "", "development", "dev":
@@ -87,9 +88,9 @@ func ParseRuntimeMode(raw string) (RuntimeMode, error) {
 	}
 }
 
-// RuntimeModeFromEnv reads and strictly validates PAYGUARD_ENV.
+// RuntimeModeFromEnv reads and strictly validates KYNEX_ENV.
 func RuntimeModeFromEnv() (RuntimeMode, error) {
-	return ParseRuntimeMode(os.Getenv("PAYGUARD_ENV"))
+	return ParseRuntimeMode(os.Getenv("KYNEX_ENV"))
 }
 
 // GenerateCSPRNGBBytes fills a slice with cryptographically secure random bytes from the OS CSPRNG.
@@ -114,14 +115,7 @@ func IsForbiddenWeakOrFixtureKey(key [32]byte) bool {
 	if allSame {
 		return true
 	}
-	match := true
-	for i := 0; i < len(key); i++ {
-		if key[i] != forbiddenFixtureLiteral[i] {
-			match = false
-			break
-		}
-	}
-	return match
+	return len(forbiddenFixtureLiteral) == len(key) && subtle.ConstantTimeCompare(key[:], forbiddenFixtureLiteral) == 1
 }
 
 // VersionedKey holds one 256-bit key with metadata. String/GoString redact secret material.
@@ -405,7 +399,7 @@ func (km *KeyManager) WorkerEnvOverrides() []string {
 		modeVal = string(ModeDevelopment)
 	}
 	return []string{
-		"PAYGUARD_ENV=" + modeVal,
+		"KYNEX_ENV=" + modeVal,
 		PurposeAgentAuth.EnvVar() + "=" + km.AgentAuthKeys.FormatEnvSpec(),
 		PurposeApprovalSign.EnvVar() + "=" + km.ApprovalSignKeys.FormatEnvSpec(),
 		PurposePermitSign.EnvVar() + "=" + km.PermitSignKeys.FormatEnvSpec(),

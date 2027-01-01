@@ -3,16 +3,16 @@ requires = ["setuptools>=68.0"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "payguard-ap2"
+name = "kynex-ap2"
 version = "0.1.0"
-description = "PAYGUARD Phase 1 official AP2 verification adapter"
+description = "KYNEX Phase 1 official AP2 verification adapter"
 requires-python = ">=3.11"
 dependencies = [
     "ap2 @ git+https://github.com/google-agentic-commerce/AP2.git@e1ea56db72a6385bce3e5c1112b3a56ce60acb43",
 ]
 
 [project.scripts]
-payguard-ap2 = "payguard_ap2.cli:main"
+kynex-ap2 = "kynex_ap2.cli:main"
 
 [dependency-groups]
 dev = [

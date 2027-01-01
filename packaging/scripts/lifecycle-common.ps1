@@ -1,4 +1,4 @@
-# Shared Windows PowerShell 5.1 lifecycle helpers for start-payguard.ps1 and stop-payguard.ps1.
+# Shared Windows PowerShell 5.1 lifecycle helpers for start-kynex.ps1 and stop-kynex.ps1.
 # Safety invariant: never terminate any process based solely on PID or occupied port.
 # Always verify executable name, full canonical path (when expected), and start-time identity.
 
@@ -262,7 +262,7 @@ function Get-GatewayHealthProbe {
         }
     }
 
-    $isPayguard = ($gwStatus -in @("ok", "degraded"))
+    $isKynex = ($gwStatus -in @("ok", "degraded"))
     $isHealthy = ($status -eq 200 -and $gwStatus -eq "ok" -and $wrkStatus -eq "ok")
     $isDegraded = ($status -eq 503 -and ($errCode -eq "WORKER_UNAVAILABLE" -or $wrkStatus -eq "unavailable"))
 
@@ -270,7 +270,7 @@ function Get-GatewayHealthProbe {
         Reachable  = $reachable
         StatusCode = $status
         Body       = $parsed
-        IsPayguard = $isPayguard
+        IsKynex = $isKynex
         IsHealthy  = $isHealthy
         IsDegraded = $isDegraded
         GatewayPid = $gwPid
@@ -321,10 +321,10 @@ function Get-ConflictingPortListeners {
 function Find-VerifiedReleaseGateways {
     param([Parameter(Mandatory = $true)][string]$GatewayBin)
     $results = New-Object System.Collections.Generic.List[object]
-    $procs = @(Get-Process -Name "payguard-gateway" -ErrorAction SilentlyContinue)
+    $procs = @(Get-Process -Name "kynex-gateway" -ErrorAction SilentlyContinue)
     foreach ($p in $procs) {
         $info = Get-VerifiedProcessInfo -ProcessId $p.Id
-        if (Test-VerifiedExecutable -ProcInfo $info -ExpectedBaseName "payguard-gateway" -ExpectedExePath $GatewayBin) {
+        if (Test-VerifiedExecutable -ProcInfo $info -ExpectedBaseName "kynex-gateway" -ExpectedExePath $GatewayBin) {
             $results.Add($info)
         }
     }
@@ -352,16 +352,16 @@ function Stop-VerifiedGatewayProcess {
         [string]$ExpectedExePath = "",
         [int]$TimeoutSeconds = 8
     )
-    if (-not (Test-VerifiedExecutable -ProcInfo $ProcInfo -ExpectedBaseName "payguard-gateway" -ExpectedExePath $ExpectedExePath -ExpectedStartFileTime $ProcInfo.StartTimeUtcFileTime)) {
+    if (-not (Test-VerifiedExecutable -ProcInfo $ProcInfo -ExpectedBaseName "kynex-gateway" -ExpectedExePath $ExpectedExePath -ExpectedStartFileTime $ProcInfo.StartTimeUtcFileTime)) {
         throw "Refusing to stop PID $($ProcInfo.Pid): executable identity verification failed (name='$($ProcInfo.Name)', path='$($ProcInfo.ExecutablePath)')."
     }
 
-    $eventName = "Local\PAYGUARD_SHUTDOWN_$($ProcInfo.Pid)"
+    $eventName = "Local\KYNEX_SHUTDOWN_$($ProcInfo.Pid)"
     $signaledGraceful = $false
     try {
         $evt = [System.Threading.EventWaitHandle]::OpenExisting($eventName)
         try {
-            Write-Host "Requesting graceful shutdown of PAYGUARD gateway PID $($ProcInfo.Pid) via $eventName..." -ForegroundColor Cyan
+            Write-Host "Requesting graceful shutdown of KYNEX gateway PID $($ProcInfo.Pid) via $eventName..." -ForegroundColor Cyan
             [void]$evt.Set()
             $signaledGraceful = $true
         } finally {
@@ -390,7 +390,7 @@ function Stop-VerifiedGatewayProcess {
         $stillRunning = Get-VerifiedProcessInfo -ProcessId $ProcInfo.Pid
         if ($null -eq $stillRunning -or -not (Test-StartTimeMatches -ExpectedFileTime $ProcInfo.StartTimeUtcFileTime -ActualFileTime $stillRunning.StartTimeUtcFileTime)) {
             $exited = $true
-        } elseif (Test-VerifiedExecutable -ProcInfo $stillRunning -ExpectedBaseName "payguard-gateway" -ExpectedExePath $ExpectedExePath -ExpectedStartFileTime $ProcInfo.StartTimeUtcFileTime) {
+        } elseif (Test-VerifiedExecutable -ProcInfo $stillRunning -ExpectedBaseName "kynex-gateway" -ExpectedExePath $ExpectedExePath -ExpectedStartFileTime $ProcInfo.StartTimeUtcFileTime) {
             Write-Warning "Graceful shutdown timed out or event unavailable; escalating to Stop-Process -Force on verified gateway PID $($ProcInfo.Pid) (Job Object terminates Rust worker)."
             Stop-Process -Id $ProcInfo.Pid -Force -ErrorAction SilentlyContinue
             $forceDeadline = (Get-Date).AddSeconds(5)
@@ -417,13 +417,13 @@ function Stop-VerifiedGatewayProcess {
     }
 }
 
-function Stop-OrphanedPayguardWorkers {
+function Stop-OrphanedKynexWorkers {
     param([Parameter(Mandatory = $true)][string]$WorkerBin)
     $cleaned = New-Object System.Collections.Generic.List[int]
-    $procs = @(Get-Process -Name "payguard" -ErrorAction SilentlyContinue)
+    $procs = @(Get-Process -Name "kynex" -ErrorAction SilentlyContinue)
     foreach ($p in $procs) {
         $info = Get-VerifiedProcessInfo -ProcessId $p.Id
-        if (-not (Test-VerifiedExecutable -ProcInfo $info -ExpectedBaseName "payguard" -ExpectedExePath $WorkerBin)) {
+        if (-not (Test-VerifiedExecutable -ProcInfo $info -ExpectedBaseName "kynex" -ExpectedExePath $WorkerBin)) {
             continue
         }
         # Match only the 'worker' subcommand; never touch one-shot CLI invocations (e.g., evaluate/test).
@@ -431,16 +431,16 @@ function Stop-OrphanedPayguardWorkers {
             continue
         }
         $parentInfo = Get-VerifiedProcessInfo -ProcessId $info.ParentProcessId
-        if ($null -ne $parentInfo -and (Test-VerifiedExecutable -ProcInfo $parentInfo -ExpectedBaseName "payguard-gateway")) {
+        if ($null -ne $parentInfo -and (Test-VerifiedExecutable -ProcInfo $parentInfo -ExpectedBaseName "kynex-gateway")) {
             continue
         }
         # Re-verify executable and start-time identity immediately before termination.
         $recheck = Get-VerifiedProcessInfo -ProcessId $info.Pid
         if ($null -eq $recheck) { continue }
-        if (-not (Test-VerifiedExecutable -ProcInfo $recheck -ExpectedBaseName "payguard" -ExpectedExePath $WorkerBin -ExpectedStartFileTime $info.StartTimeUtcFileTime)) {
+        if (-not (Test-VerifiedExecutable -ProcInfo $recheck -ExpectedBaseName "kynex" -ExpectedExePath $WorkerBin -ExpectedStartFileTime $info.StartTimeUtcFileTime)) {
             continue
         }
-        Write-Warning "Stopping orphaned PAYGUARD Rust worker PID $($recheck.Pid) ('$($recheck.ExecutablePath)', parent PID $($recheck.ParentProcessId) gone or not payguard-gateway)."
+        Write-Warning "Stopping orphaned KYNEX Rust worker PID $($recheck.Pid) ('$($recheck.ExecutablePath)', parent PID $($recheck.ParentProcessId) gone or not kynex-gateway)."
         Stop-Process -Id $recheck.Pid -Force -ErrorAction SilentlyContinue
         $deadline = (Get-Date).AddSeconds(3)
         while ((Get-Date) -lt $deadline) {

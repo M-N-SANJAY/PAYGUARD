@@ -18,7 +18,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/payguard/gateway/internal/auth"
+	"github.com/kynex/gateway/internal/auth"
 )
 
 var validIDRe = regexp.MustCompile(`^[A-Za-z0-9_-]{3,64}$`)
@@ -34,7 +34,7 @@ type PostgresRepository struct {
 
 var _ auth.Backend = (*PostgresRepository)(nil)
 
-// NewPostgresRepository connects a pooled payguard_app connection and validates connectivity.
+// NewPostgresRepository connects a pooled kynex_app connection and validates connectivity.
 func NewPostgresRepository(ctx context.Context, dsn, adminToken string) (*PostgresRepository, error) {
 	if strings.TrimSpace(adminToken) == "" {
 		return nil, auth.ErrEmptyAdminToken
@@ -1139,7 +1139,7 @@ func (r *PostgresRepository) ReserveMissionHoldAndInsertPermitTx(ctx context.Con
 
 	var seqNo int64
 	err = tx.QueryRow(ctx, `
-		SELECT payguard_append_audit_event($1,$2,'AGENT',$3,$4,$5,$6,$7,$8,$9)
+		SELECT kynex_append_audit_event($1,$2,'AGENT',$3,$4,$5,$6,$7,$8,$9)
 	`,
 		p.AuditEventID, p.AuditEventType, p.AgentID, p.MissionID, p.AttemptID,
 		p.AuditEventJSON, p.ReasonCodes, p.AuditPrevHash[:], p.AuditCurrHash[:],

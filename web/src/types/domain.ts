@@ -1,4 +1,8 @@
+import type { AP2ArtifactRefView, PaymentLifecycleEventView } from './api';
+
 export type AppMode = 'live' | 'dev_preview';
+
+export type LiveSyncStatus = 'connected' | 'reconnecting' | 'disconnected';
 
 export type ActivityOutcome =
   | 'awaiting'
@@ -52,10 +56,27 @@ export interface ActivityRecord {
   allow_step_up_approval: boolean;
   /** True only when provider explicitly confirmed funds were NOT deducted. */
   provider_confirmed_no_debit: boolean;
-  /** Plain-language summary explaining why PAYGUARD intervened or completed. */
+  /** Plain-language summary explaining why KYNEX intervened or completed. */
   summary: string;
   reason_codes: string[];
   ap2_status?: 'VERIFIED' | 'FAILED' | 'NOT_PRESENT';
+  ap2_flow_mode?: 'DIRECT' | 'AUTONOMOUS' | string;
+  ap2_verification_status?: string;
+  ap2_verification_errors?: string[];
+  ap2_transaction_id?: string;
+  ap2_closed_leaf_hash?: string;
+  ap2_context_id?: string;
+  ap2_task_id?: string;
+  payment_credential_ref?: string;
+  ap2_receipt_ref?: string;
+  ap2_receipt_status?: string;
+  ap2_receipt_format?: string;
+  ap2_receipt_sha256?: string;
+  ap2_artifacts?: AP2ArtifactRefView[];
+  capability_grant_id?: string;
+  provider_code?: string;
+  settlement_status?: string;
+  lifecycle_events?: PaymentLifecycleEventView[];
   drift_threshold_bps?: number;
   mission_remaining_paise?: number;
   mission_budget_paise?: number;

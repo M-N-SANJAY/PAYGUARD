@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://payguard.local/schemas/payguard.vpeb.v1.json",
-  "title": "PAYGUARD Verifiable Payment Evidence Bundle (VPEB) v1",
+  "$id": "https://kynex.local/schemas/kynex.vpeb.v1.json",
+  "title": "KYNEX Verifiable Payment Evidence Bundle (VPEB) v1",
   "description": "Versioned, RFC 8785 canonicalized, SHA-256 integrity-verifiable evidence bundle capturing an AI-initiated payment attempt, its authorization policy snapshot, original AP2 artifacts, Rules 1-10 evaluations, and append-only lifecycle events.",
   "type": "object",
   "additionalProperties": false,
@@ -15,7 +15,7 @@
   "properties": {
     "schema_version": {
       "type": "string",
-      "const": "payguard.vpeb.v1"
+      "const": "kynex.vpeb.v1"
     },
     "bundle_id": {
       "type": "string",
@@ -326,7 +326,7 @@
         "protocol": { "type": "string", "const": "AP2" },
         "spec_version": { "type": "string", "const": "v0.2" },
         "spec_commit": { "type": "string", "const": "e1ea56db72a6385bce3e5c1112b3a56ce60acb43" },
-        "adapter_contract_version": { "type": "string", "const": "payguard.ap2.v1" },
+        "adapter_contract_version": { "type": "string", "const": "kynex.ap2.v1" },
         "flow_mode": { "type": ["string", "null"], "enum": ["DIRECT", "AUTONOMOUS", null] },
         "verification_status": {
           "type": "string",
@@ -424,7 +424,7 @@
         "external_risk"
       ],
       "properties": {
-        "ruleset_version": { "type": "string", "const": "payguard.rules.v1" },
+        "ruleset_version": { "type": "string", "const": "kynex.rules.v1" },
         "engine_decision": { "$ref": "#/$defs/Decision" },
         "reason_codes": { "type": "array", "items": { "type": "string" } },
         "short_circuited": { "type": "boolean" },

@@ -8,11 +8,11 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/payguard/gateway/internal/db"
-	"github.com/payguard/gateway/internal/lifecycle"
-	"github.com/payguard/gateway/internal/provider"
-	"github.com/payguard/gateway/internal/tazama"
-	"github.com/payguard/gateway/internal/worker"
+	"github.com/kynex/gateway/internal/db"
+	"github.com/kynex/gateway/internal/lifecycle"
+	"github.com/kynex/gateway/internal/provider"
+	"github.com/kynex/gateway/internal/tazama"
+	"github.com/kynex/gateway/internal/worker"
 )
 
 func (s *Server) buildRiskContext(ctx context.Context, authAgentID string, rustReq worker.RustAuthorizationRequest) (*db.AuthorizeRiskContext, bool, error) {
@@ -44,7 +44,7 @@ func (s *Server) buildRiskContext(ctx context.Context, authAgentID string, rustR
 		return nil, false, err
 	}
 	if dryOut.Response.Decision == "BLOCK" {
-		// Core PAYGUARD rules already definitively blocked this request; do not send to Tazama.
+		// Core KYNEX rules already definitively blocked this request; do not send to Tazama.
 		return nil, true, nil
 	}
 
@@ -209,6 +209,10 @@ func (s *Server) handleAuthorizePaymentDurable(w http.ResponseWriter, r *http.Re
 	}
 
 	if res.DecisionOverride != "" {
+		if res.AttemptID != "" && !res.IsReplay {
+			s.notifyPaymentUpdated(req.TxID)
+		}
+
 		writeJSON(w, http.StatusOK, authorizePaymentResponseDTO{
 			TxID:                 req.TxID,
 			AuthenticatedAgentID: &authAgentID,
@@ -259,6 +263,10 @@ func (s *Server) handleAuthorizePaymentDurable(w http.ResponseWriter, r *http.Re
 		}
 	}
 
+	if res.AttemptID != "" && !res.IsReplay {
+		s.notifyPaymentUpdated(req.TxID)
+	}
+
 	writeJSON(w, http.StatusOK, authorizePaymentResponseDTO{
 		TxID:                 rustResp.TxID,
 		AuthenticatedAgentID: rustResp.AuthenticatedAgentID,
@@ -292,6 +300,7 @@ func (s *Server) handleDispatchPaymentDurable(w http.ResponseWriter, r *http.Req
 		return
 	}
 	if !prep.Allowed {
+		s.notifyPaymentUpdated(txID)
 		var pmtID, pmtState *string
 		if prep.PermitID != "" {
 			id := prep.PermitID
@@ -314,6 +323,7 @@ func (s *Server) handleDispatchPaymentDurable(w http.ResponseWriter, r *http.Req
 	}
 
 	// External provider call executes ONLY after durable SENT commit!
+	s.notifyPaymentUpdated(txID)
 	provRes, callErr := s.provider.Authorize(r.Context(), provider.AuthorizeRequest{
 		IdempotencyKey: prep.ProviderIdempotencyKey,
 		TxID:           prep.TxID,
@@ -347,6 +357,7 @@ func (s *Server) handleDispatchPaymentDurable(w http.ResponseWriter, r *http.Req
 	case "UNKNOWN":
 		s.emitPostPaymentFeedback(r.Context(), prep.AttemptID, prep.TxID, prep.Currency, "UNKNOWN")
 	}
+	s.notifyPaymentUpdated(txID)
 
 	resp := map[string]any{
 		"tx_id":                    txID,
@@ -401,6 +412,7 @@ func (s *Server) handleCapturePayment(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !prep.Allowed {
+		s.notifyPaymentUpdated(txID)
 		writeJSON(w, http.StatusOK, map[string]any{
 			"tx_id":             txID,
 			"outcome":           "BLOCKED",
@@ -412,6 +424,7 @@ func (s *Server) handleCapturePayment(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	s.notifyPaymentUpdated(txID)
 	capRes, callErr := s.provider.Capture(r.Context(), provider.CaptureRequest{
 		IdempotencyKey: prep.CaptureIdempotencyKey,
 		TxID:           prep.TxID,
@@ -441,6 +454,7 @@ func (s *Server) handleCapturePayment(w http.ResponseWriter, r *http.Request) {
 	case "UNKNOWN":
 		s.emitPostPaymentFeedback(r.Context(), prep.AttemptID, prep.TxID, prep.Currency, "UNKNOWN")
 	}
+	s.notifyPaymentUpdated(txID)
 
 	resp := map[string]any{
 		"tx_id":                   txID,
@@ -524,6 +538,7 @@ func (s *Server) handleCancelPayment(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
+	s.notifyPaymentUpdated(txID)
 	writeJSON(w, http.StatusOK, updated)
 }
 
@@ -628,6 +643,7 @@ func (s *Server) handleReconcilePayment(w http.ResponseWriter, r *http.Request) 
 	case lifecycle.AttemptFailed:
 		s.emitPostPaymentFeedback(r.Context(), att.AttemptID, att.TxID, att.Currency, "DECLINED")
 	}
+	s.notifyPaymentUpdated(txID)
 	writeJSON(w, http.StatusOK, map[string]any{"tx_id": txID, "state": newState})
 }
 

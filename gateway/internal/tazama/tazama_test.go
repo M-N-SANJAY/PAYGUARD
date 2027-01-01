@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/payguard/gateway/internal/tazama"
+	"github.com/kynex/gateway/internal/tazama"
 )
 
 func baseReq(txID string) tazama.RiskEvalRequest {
@@ -280,8 +280,8 @@ func TestNATSOutageFailsClosed(t *testing.T) {
 }
 
 func TestLiveTazamaV4Integration(t *testing.T) {
-	if os.Getenv("PAYGUARD_TEST_LIVE_TAZAMA") != "1" {
-		t.Skip("set PAYGUARD_TEST_LIVE_TAZAMA=1 with running tazama/docker-compose.tazama.yml stack to execute")
+	if os.Getenv("KYNEX_TEST_LIVE_TAZAMA") != "1" {
+		t.Skip("set KYNEX_TEST_LIVE_TAZAMA=1 with running tazama/docker-compose.tazama.yml stack to execute")
 	}
 	cfg := tazama.ConfigFromEnv()
 	cfg.Enabled = true

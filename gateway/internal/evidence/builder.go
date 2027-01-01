@@ -156,7 +156,7 @@ func isInFlightState(state string) bool {
 func BuildEvidencePayload(meta AttemptStateMeta) (EvidencePayload, error) {
 	providerName := meta.ProviderName
 	if providerName == "" {
-		providerName = "payguard-simulated-provider"
+		providerName = "kynex-simulated-provider"
 	}
 	authStatus, captureStatus, settlementStatus := deriveLifecycleStatuses(meta.AttemptState, meta.PermitState)
 	events := meta.Events

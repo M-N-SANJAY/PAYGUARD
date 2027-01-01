@@ -12,8 +12,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/payguard/gateway/internal/db"
-	"github.com/payguard/gateway/internal/evidence"
+	"github.com/kynex/gateway/internal/db"
+	"github.com/kynex/gateway/internal/evidence"
 )
 
 var safeFilenameRe = regexp.MustCompile(`[^A-Za-z0-9._-]+`)
@@ -83,15 +83,15 @@ func summarizeCompleteness(bundles []*evidence.Bundle) (status string, missingCa
 
 func (s *Server) setVPEBHeaders(w http.ResponseWriter, format, filename string, recordCount int, compStatus string, missingCats []string, signingStatus string, now time.Time) {
 	h := w.Header()
-	h.Set("X-Payguard-Evidence-Schema", evidence.SchemaVersion)
-	h.Set("X-Payguard-Export-Format", format)
-	h.Set("X-Payguard-Record-Count", strconv.Itoa(recordCount))
-	h.Set("X-Payguard-Completeness-Summary", compStatus)
+	h.Set("X-Kynex-Evidence-Schema", evidence.SchemaVersion)
+	h.Set("X-Kynex-Export-Format", format)
+	h.Set("X-Kynex-Record-Count", strconv.Itoa(recordCount))
+	h.Set("X-Kynex-Completeness-Summary", compStatus)
 	if len(missingCats) > 0 {
-		h.Set("X-Payguard-Missing-Categories", strings.Join(missingCats, ","))
+		h.Set("X-Kynex-Missing-Categories", strings.Join(missingCats, ","))
 	}
-	h.Set("X-Payguard-Signing-Status", signingStatus)
-	h.Set("X-Payguard-Export-Timestamp", now.UTC().Format(time.RFC3339))
+	h.Set("X-Kynex-Signing-Status", signingStatus)
+	h.Set("X-Kynex-Export-Timestamp", now.UTC().Format(time.RFC3339))
 	if filename != "" {
 		h.Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s"`, filename))
 	}
@@ -200,7 +200,7 @@ func (s *Server) serveSingleEvidence(w http.ResponseWriter, r *http.Request, loo
 	if meta.PermitID != nil && *meta.PermitID != "" {
 		idPart = *meta.PermitID
 	}
-	filename := fmt.Sprintf("PAYGUARD_EVIDENCE_%s.json", sanitizeFilenamePart(idPart))
+	filename := fmt.Sprintf("KYNEX_EVIDENCE_%s.json", sanitizeFilenamePart(idPart))
 	compStatus, missingCats, sigStatus := summarizeCompleteness([]*evidence.Bundle{bundle})
 	w.Header().Set("Content-Type", "application/json")
 	s.setVPEBHeaders(w, "json", filename, 1, compStatus, missingCats, sigStatus, now)
@@ -311,8 +311,8 @@ func (s *Server) handleExportEvidence(w http.ResponseWriter, r *http.Request) {
 			})
 			return
 		}
-		w.Header().Set("X-Payguard-Evidence-Schema", evidence.SchemaVersion)
-		w.Header().Set("X-Payguard-Record-Count", "0")
+		w.Header().Set("X-Kynex-Evidence-Schema", evidence.SchemaVersion)
+		w.Header().Set("X-Kynex-Record-Count", "0")
 		w.WriteHeader(http.StatusNoContent)
 		return
 	}
@@ -357,7 +357,7 @@ func (s *Server) handleExportEvidence(w http.ResponseWriter, r *http.Request) {
 		if metas[0].PermitID != nil && *metas[0].PermitID != "" {
 			idPart = *metas[0].PermitID
 		}
-		filename := fmt.Sprintf("PAYGUARD_EVIDENCE_%s.json", sanitizeFilenamePart(idPart))
+		filename := fmt.Sprintf("KYNEX_EVIDENCE_%s.json", sanitizeFilenamePart(idPart))
 		w.Header().Set("Content-Type", "application/json")
 		s.setVPEBHeaders(w, "json", filename, 1, compStatus, missingCats, sigStatus, now)
 		w.WriteHeader(http.StatusOK)
@@ -373,7 +373,7 @@ func (s *Server) handleExportEvidence(w http.ResponseWriter, r *http.Request) {
 	if toT != nil {
 		endLabel = toT.UTC().Format("20060102")
 	}
-	filename := fmt.Sprintf("PAYGUARD_EVIDENCE_%s_%s.ndjson", startLabel, endLabel)
+	filename := fmt.Sprintf("KYNEX_EVIDENCE_%s_%s.ndjson", startLabel, endLabel)
 
 	var buf bytes.Buffer
 	for _, line := range rawLines {

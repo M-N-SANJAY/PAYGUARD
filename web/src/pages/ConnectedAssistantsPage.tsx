@@ -59,7 +59,7 @@ export const ConnectedAssistantsPage: React.FC = () => {
     <div className="flex flex-col gap-space-6">
       <PageHeader
         title="Connected assistants"
-        description="A registered assistant has an identity in PAYGUARD, but can only initiate payments when it holds active payment authority for an approved Mission."
+        description="A registered assistant has an identity in KYNEX, but can only initiate payments when it holds active payment authority for an approved Mission."
       />
 
       {error && <ErrorBanner message={error} />}

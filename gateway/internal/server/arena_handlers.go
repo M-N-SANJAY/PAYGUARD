@@ -6,8 +6,8 @@ import (
 	"errors"
 	"net/http"
 
-	"github.com/payguard/gateway/internal/db"
-	"github.com/payguard/gateway/internal/tazama"
+	"github.com/kynex/gateway/internal/db"
+	"github.com/kynex/gateway/internal/tazama"
 )
 
 // ArenaExecutor decouples the HTTP server from internal/arena to avoid package cycles.

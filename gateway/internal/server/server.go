@@ -17,26 +17,26 @@ import (
 	"strings"
 	"time"
 
-	"github.com/payguard/gateway/internal/audit"
-	"github.com/payguard/gateway/internal/auth"
-	"github.com/payguard/gateway/internal/crypto"
-	"github.com/payguard/gateway/internal/db"
-	"github.com/payguard/gateway/internal/evidence"
-	"github.com/payguard/gateway/internal/provider"
-	"github.com/payguard/gateway/internal/tazama"
-	pgwebauthn "github.com/payguard/gateway/internal/webauthn"
-	"github.com/payguard/gateway/internal/worker"
+	"github.com/kynex/gateway/internal/audit"
+	"github.com/kynex/gateway/internal/auth"
+	"github.com/kynex/gateway/internal/crypto"
+	"github.com/kynex/gateway/internal/db"
+	"github.com/kynex/gateway/internal/evidence"
+	"github.com/kynex/gateway/internal/provider"
+	"github.com/kynex/gateway/internal/tazama"
+	pgwebauthn "github.com/kynex/gateway/internal/webauthn"
+	"github.com/kynex/gateway/internal/worker"
 )
 
 const (
 	maxRequestBodyBytes  = 1 << 20 // 1 MiB
 	maxDispatchBodyBytes = 4096
 	defaultAgentSigSkew  = 60 * time.Second
-	headerAgentID        = "X-Payguard-Agent-Id"
-	headerKeyID          = "X-Payguard-Key-Id"
-	headerTimestamp      = "X-Payguard-Timestamp"
-	headerNonce          = "X-Payguard-Nonce"
-	headerSignature      = "X-Payguard-Signature"
+	headerAgentID        = "X-Kynex-Agent-Id"
+	headerKeyID          = "X-Kynex-Key-Id"
+	headerTimestamp      = "X-Kynex-Timestamp"
+	headerNonce          = "X-Kynex-Nonce"
+	headerSignature      = "X-Kynex-Signature"
 )
 
 var (
@@ -69,7 +69,7 @@ type Options struct {
 	Security        SecurityConfig
 }
 
-// Server exposes PAYGUARD HTTP endpoints backed by one persistent Rust worker
+// Server exposes KYNEX HTTP endpoints backed by one persistent Rust worker
 // and authoritative PostgreSQL enforcement storage when configured.
 type Server struct {
 	store           auth.Backend
@@ -83,6 +83,7 @@ type Server struct {
 	auditVerifier   *audit.Verifier
 	evidenceSigner  *evidence.EvidenceSigner
 	evidenceJournal *evidence.FileJournalStore
+	activityHub     *activityHub
 	secCfg          SecurityConfig
 	km              *crypto.KeyManager
 	webauthn        *pgwebauthn.Service
@@ -139,7 +140,7 @@ func NewWithOptions(store auth.Backend, workerClient *worker.Client, logger *log
 		var err error
 		waCfg := pgwebauthn.Config{
 			RPID:          "localhost",
-			RPDisplayName: "PAYGUARD",
+			RPDisplayName: "KYNEX",
 			RPOrigins:     []string{"http://localhost:5173", "http://127.0.0.1:5173"},
 			SessionTTL:    10 * time.Minute,
 			ChallengeTTL:  3 * time.Minute,
@@ -183,6 +184,7 @@ func NewWithOptions(store auth.Backend, workerClient *worker.Client, logger *log
 		auditVerifier:   opts.AuditVerifier,
 		evidenceSigner:  opts.EvidenceSigner,
 		evidenceJournal: opts.EvidenceJournal,
+		activityHub:     newActivityHub(),
 		secCfg:          opts.Security,
 		km:              km,
 		webauthn:        waSvc,
@@ -224,6 +226,7 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("GET /v1/merchants", s.handleListConsumerMerchants)
 	s.mux.HandleFunc("POST /v1/merchants", s.handleCreateMerchant)
 	s.mux.HandleFunc("GET /v1/merchants/{merchant_id}", s.handleGetMerchant)
+	s.mux.HandleFunc("POST /v1/merchants/{merchant_id}/ap2-key", s.handleUpdateMerchantAP2Key)
 	s.mux.HandleFunc("POST /v1/merchants/{merchant_id}/keys", s.handleAddMerchantKey)
 	s.mux.HandleFunc("POST /v1/merchants/{merchant_id}/keys/rotate", s.handleRotateMerchantKey)
 	s.mux.HandleFunc("POST /v1/merchants/{merchant_id}/keys/{key_id}/revoke", s.handleRevokeMerchantKey)
@@ -241,6 +244,7 @@ func (s *Server) registerRoutes() {
 
 	// Payment authorization, dispatch, capture, listing, cancellation, inspection, and reconciliation.
 	s.mux.HandleFunc("GET /v1/payments", s.handleListPayments)
+	s.mux.HandleFunc("GET /v1/payments/stream", s.handleStreamPayments)
 	s.mux.HandleFunc("POST /v1/payments/authorize", s.handleAuthorizePayment)
 	s.mux.HandleFunc("POST /v1/payments/ap2/execute", s.handleExecuteAP2Payment)
 	s.mux.HandleFunc("POST /v1/payments/{tx_id}/ap2/receipt", s.handleRecordAP2Receipt)
@@ -457,12 +461,12 @@ func (s *Server) requireAgent(w http.ResponseWriter, r *http.Request, rawBody []
 	anyEd25519 := sigAgentID != "" || sigKeyID != "" || sigTSRaw != "" || sigNonce != "" || sigValue != ""
 	if anyEd25519 {
 		if sigAgentID == "" || sigKeyID == "" || sigTSRaw == "" || sigNonce == "" || sigValue == "" {
-			writeBlockedError(w, http.StatusUnauthorized, "MISSING_OR_INVALID_AGENT_SIGNATURE", "all five X-Payguard-* Ed25519 signature headers are required")
+			writeBlockedError(w, http.StatusUnauthorized, "MISSING_OR_INVALID_AGENT_SIGNATURE", "all five X-Kynex-* Ed25519 signature headers are required")
 			return "", "", false
 		}
 		tsUnix, err := strconv.ParseInt(sigTSRaw, 10, 64)
 		if err != nil {
-			writeBlockedError(w, http.StatusUnauthorized, "MISSING_OR_INVALID_AGENT_SIGNATURE", "invalid X-Payguard-Timestamp integer")
+			writeBlockedError(w, http.StatusUnauthorized, "MISSING_OR_INVALID_AGENT_SIGNATURE", "invalid X-Kynex-Timestamp integer")
 			return "", "", false
 		}
 		now := s.nowFn().UTC()
@@ -797,7 +801,7 @@ func (s *Server) handleRegisterAgent(w http.ResponseWriter, r *http.Request) {
 		"requested_capabilities": rec.RequestedCapabilities,
 		"registered_at":          rec.RegisteredAt,
 		"agent_credential":       rawToken,
-		"credential_note":        "Returned once. PAYGUARD stores only its SHA-256 hash in the gateway and an HMAC tag in Rust.",
+		"credential_note":        "Returned once. KYNEX stores only its SHA-256 hash in the gateway and an HMAC tag in Rust.",
 		"capability_status":      "NONE_GRANTED_YET",
 	})
 }

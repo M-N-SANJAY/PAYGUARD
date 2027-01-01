@@ -9,9 +9,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/payguard/gateway/internal/arena"
-	"github.com/payguard/gateway/internal/server"
-	"github.com/payguard/gateway/internal/tazama"
+	"github.com/kynex/gateway/internal/arena"
+	"github.com/kynex/gateway/internal/server"
+	"github.com/kynex/gateway/internal/tazama"
 )
 
 func TestBatch3RiskHealthAndArenaEndpointsRBAC(t *testing.T) {

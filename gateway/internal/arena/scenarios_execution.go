@@ -5,8 +5,8 @@ import (
 	"net/http"
 	"time"
 
-	"github.com/payguard/gateway/internal/provider"
-	"github.com/payguard/gateway/internal/tazama"
+	"github.com/kynex/gateway/internal/provider"
+	"github.com/kynex/gateway/internal/tazama"
 )
 
 func executionScenarios() []scenarioDef {

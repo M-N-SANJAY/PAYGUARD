@@ -9,7 +9,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/payguard/gateway/internal/crypto"
+	"github.com/kynex/gateway/internal/crypto"
 )
 
 // SecurityConfig configures API boundary hardening middleware.
@@ -52,6 +52,27 @@ func (l *ipRateLimiter) allow(key string, now time.Time) bool {
 	defer l.mu.Unlock()
 	b, ok := l.buckets[key]
 	if !ok {
+		if len(l.buckets) >= 4096 {
+			idleCutoff := now.Add(-5 * time.Minute)
+			for k, v := range l.buckets {
+				if v.lastRefill.Before(idleCutoff) {
+					delete(l.buckets, k)
+				}
+			}
+		}
+		if len(l.buckets) >= 10000 {
+			var oldestKey string
+			var oldestTime time.Time
+			for k, v := range l.buckets {
+				if oldestKey == "" || v.lastRefill.Before(oldestTime) {
+					oldestKey = k
+					oldestTime = v.lastRefill
+				}
+			}
+			if oldestKey != "" {
+				delete(l.buckets, oldestKey)
+			}
+		}
 		l.buckets[key] = &tokenBucket{tokens: l.burst - 1, lastRefill: now}
 		return true
 	}
@@ -202,8 +223,8 @@ func (s *Server) wrapMiddleware(next http.Handler) http.Handler {
 				return
 			}
 			h.Set("Access-Control-Allow-Origin", normOrigin)
-			h.Set("Access-Control-Allow-Headers", "Authorization, Content-Type, X-Payguard-Agent-Id, X-Payguard-Key-Id, X-Payguard-Timestamp, X-Payguard-Nonce, X-Payguard-Signature")
-			h.Set("Access-Control-Expose-Headers", "Content-Disposition, X-Payguard-Evidence-Schema, X-Payguard-Export-Format, X-Payguard-Record-Count, X-Payguard-Completeness-Summary, X-Payguard-Missing-Categories, X-Payguard-Signing-Status, X-Payguard-Export-Timestamp")
+			h.Set("Access-Control-Allow-Headers", "Authorization, Content-Type, X-Kynex-Agent-Id, X-Kynex-Key-Id, X-Kynex-Timestamp, X-Kynex-Nonce, X-Kynex-Signature")
+			h.Set("Access-Control-Expose-Headers", "Content-Disposition, X-Kynex-Evidence-Schema, X-Kynex-Export-Format, X-Kynex-Record-Count, X-Kynex-Completeness-Summary, X-Kynex-Missing-Categories, X-Kynex-Signing-Status, X-Kynex-Export-Timestamp")
 			h.Set("Access-Control-Allow-Methods", "GET, POST, PATCH, OPTIONS")
 			h.Set("Access-Control-Max-Age", "300")
 			if r.Method == http.MethodOptions {

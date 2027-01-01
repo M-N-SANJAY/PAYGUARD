@@ -1,4 +1,4 @@
-"""Unit tests for the PAYGUARD <-> AP2 gateway client and processor bridge."""
+"""Unit tests for the KYNEX <-> AP2 gateway client and processor bridge."""
 
 from __future__ import annotations
 
@@ -10,29 +10,29 @@ import pytest
 from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from jwcrypto.jwk import JWK
-from payguard_ap2.gateway_client import (
+from kynex_ap2.gateway_client import (
     AGENT_SIG_SCHEMA_VERSION,
-    PayguardGatewayClient,
-    PayguardGatewayConfig,
+    KynexGatewayClient,
+    KynexGatewayConfig,
     canonical_json_bytes,
 )
-from payguard_ap2.processor_bridge import (
+from kynex_ap2.processor_bridge import (
     _strip_private_jwk_fields,
     load_public_jwk_from_path,
     sanitize_credential_reference,
 )
 
 
-def test_ed25519_request_signing_matches_payguard_canonical_v1() -> None:
+def test_ed25519_request_signing_matches_kynex_canonical_v1() -> None:
     priv = Ed25519PrivateKey.generate()
     pub = priv.public_key()
-    cfg = PayguardGatewayConfig(
+    cfg = KynexGatewayConfig(
         gateway_url="http://127.0.0.1:8080",
         agent_id="AGT_AP2_TEST",
         key_id="agt-ap2-key-1",
         private_key=priv,
     )
-    client = PayguardGatewayClient(cfg)
+    client = KynexGatewayClient(cfg)
     body = b'{"z":1,"a":2}'
     headers = client.sign_request_headers(
         method="post",
@@ -57,7 +57,7 @@ def test_ed25519_request_signing_matches_payguard_canonical_v1() -> None:
     assert b": " not in canon
     assert canon == json.dumps(expected_payload, sort_keys=True, separators=(",", ":")).encode()
 
-    sig_b64 = headers["X-Payguard-Signature"]
+    sig_b64 = headers["X-Kynex-Signature"]
     sig = base64.urlsafe_b64decode(sig_b64 + "=" * ((4 - len(sig_b64) % 4) % 4))
     pub.verify(sig, canon)
 

@@ -18,16 +18,16 @@ import (
 )
 
 const (
-	CanonicalPermitV1           = "payguard.canonical.permit.v1"
-	CanonicalPermitV2           = "payguard.canonical.permit.v2"
-	CanonicalApprovalV1         = "payguard.canonical.approval.v1"
-	CanonicalApprovalV2         = "payguard.canonical.approval.v2"
-	CanonicalMissionV1          = "payguard.canonical.mission.v1"
-	CanonicalMissionV2          = "payguard.canonical.mission.v2"
-	CanonicalRequestV1          = "payguard.canonical.request.v1"
-	CanonicalAgentHTTPSigV1     = "payguard.agent-sig.v1"
-	CanonicalSellerQuoteV1      = "payguard.canonical.seller-quote.v1"
-	CanonicalAuditEventV1Schema = "payguard.canonical.audit-event.v1"
+	CanonicalPermitV1           = "kynex.canonical.permit.v1"
+	CanonicalPermitV2           = "kynex.canonical.permit.v2"
+	CanonicalApprovalV1         = "kynex.canonical.approval.v1"
+	CanonicalApprovalV2         = "kynex.canonical.approval.v2"
+	CanonicalMissionV1          = "kynex.canonical.mission.v1"
+	CanonicalMissionV2          = "kynex.canonical.mission.v2"
+	CanonicalRequestV1          = "kynex.canonical.request.v1"
+	CanonicalAgentHTTPSigV1     = "kynex.agent-sig.v1"
+	CanonicalSellerQuoteV1      = "kynex.canonical.seller-quote.v1"
+	CanonicalAuditEventV1Schema = "kynex.canonical.audit-event.v1"
 )
 
 var (
@@ -175,8 +175,8 @@ func writeCanonicalJSONValue(buf *bytes.Buffer, val any) error {
 	return nil
 }
 
-// CanonicalMarshal encodes v using PAYGUARD's deterministic canonical JSON rules,
-// matching crates/payguard-core/src/canonical.rs byte-for-byte.
+// CanonicalMarshal encodes v using KYNEX's deterministic canonical JSON rules,
+// matching crates/kynex-core/src/canonical.rs byte-for-byte.
 func CanonicalMarshal(v any) ([]byte, error) {
 	if v == nil {
 		return []byte("null"), nil

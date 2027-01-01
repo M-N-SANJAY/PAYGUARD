@@ -6,10 +6,10 @@ import (
 	"os"
 	"strings"
 
-	"github.com/payguard/gateway/internal/crypto"
+	"github.com/kynex/gateway/internal/crypto"
 )
 
-var ErrMissingDatabaseURL = errors.New("PAYGUARD_DATABASE_URL is required in production mode")
+var ErrMissingDatabaseURL = errors.New("KYNEX_DATABASE_URL is required in production mode")
 
 // Config holds environment-based PostgreSQL DSNs for separate least-privilege roles.
 type Config struct {
@@ -20,13 +20,13 @@ type Config struct {
 }
 
 // ConfigFromEnv loads PostgreSQL connection strings from environment variables.
-// Production mode fails closed if PAYGUARD_DATABASE_URL is missing.
+// Production mode fails closed if KYNEX_DATABASE_URL is missing.
 func ConfigFromEnv(mode crypto.RuntimeMode) (Config, error) {
 	cfg := Config{
-		AppURL:           strings.TrimSpace(os.Getenv("PAYGUARD_DATABASE_URL")),
-		AuditWriterURL:   strings.TrimSpace(os.Getenv("PAYGUARD_AUDIT_WRITER_DATABASE_URL")),
-		AuditVerifierURL: strings.TrimSpace(os.Getenv("PAYGUARD_AUDIT_VERIFIER_DATABASE_URL")),
-		MigratorURL:      strings.TrimSpace(os.Getenv("PAYGUARD_MIGRATOR_DATABASE_URL")),
+		AppURL:           strings.TrimSpace(os.Getenv("KYNEX_DATABASE_URL")),
+		AuditWriterURL:   strings.TrimSpace(os.Getenv("KYNEX_AUDIT_WRITER_DATABASE_URL")),
+		AuditVerifierURL: strings.TrimSpace(os.Getenv("KYNEX_AUDIT_VERIFIER_DATABASE_URL")),
+		MigratorURL:      strings.TrimSpace(os.Getenv("KYNEX_MIGRATOR_DATABASE_URL")),
 	}
 	if mode == crypto.ModeProduction && cfg.AppURL == "" {
 		return Config{}, ErrMissingDatabaseURL

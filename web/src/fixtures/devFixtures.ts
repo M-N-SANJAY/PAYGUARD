@@ -2,7 +2,7 @@ import type { MissionView } from '../types/api';
 import type { ActivityRecord, AssistantSummary, TrustedMerchantSummary } from '../types/domain';
 
 /**
- * Explicitly labelled development fixtures mirroring the approved PAYGUARD Stitch designs.
+ * Explicitly labelled development fixtures mirroring the approved KYNEX Stitch designs.
  * These are NEVER used as live account data and are only displayed when the user explicitly
  * selects Development Fixture Preview mode.
  */
@@ -308,7 +308,7 @@ export const FIXTURE_ACTIVITY: ActivityRecord[] = [
     is_fixture: true,
     mismatch_ai_summary: 'Shopping Assistant prepared a grocery order with QuickMart Express for ₹1,850 under your Weekly groceries Mission.',
     mismatch_checkout_summary: 'The checkout page requested ₹2,480 (+₹630 higher) with an altered item list after the initial order was created.',
-    mismatch_verification_summary: 'The merchant signed order confirmation did not match the checkout request. PAYGUARD stopped the request before issuing a permit or sending it to your payment provider.',
+    mismatch_verification_summary: 'The merchant signed order confirmation did not match the checkout request. KYNEX stopped the request before issuing a permit or sending it to your payment provider.',
   },
   {
     tx_id: 'PG-2026-08391',

@@ -177,7 +177,7 @@ export const PaymentDecisionPage: React.FC = () => {
         <p className="font-title text-title-md text-on-surface-variant">
           {diffPaise !== null && diffPaise > 0
             ? 'The merchant is requesting more than the amount your AI assistant originally quoted.'
-            : 'PAYGUARD paused this request before payment authorization so you can review it.'}
+            : 'KYNEX paused this request before payment authorization so you can review it.'}
         </p>
       </div>
 
@@ -240,14 +240,14 @@ export const PaymentDecisionPage: React.FC = () => {
         {/* Explanation */}
         <div className="p-space-6 flex flex-col gap-space-4">
           <div className="flex flex-col gap-space-2">
-            <h2 className="font-title text-title-md text-on-surface">Why PAYGUARD paused this request</h2>
+            <h2 className="font-title text-title-md text-on-surface">Why KYNEX paused this request</h2>
             <p className="font-body text-body-md text-on-surface-variant">
               Your <strong className="font-medium text-on-surface">{record.mission_name}</strong> Mission{' '}
               {record.drift_threshold_bps !== undefined
                 ? `allows up to ${formatBpsPercent(record.drift_threshold_bps)} price drift above a quote.`
                 : 'requires explicit review for this checkout.'}{' '}
               {record.provider_confirmed_no_debit
-                ? 'PAYGUARD paused the request before any provider authorization was sent.'
+                ? 'KYNEX paused the request before any provider authorization was sent.'
                 : 'Payment remains paused awaiting your decision.'}
             </p>
           </div>
@@ -331,7 +331,7 @@ export const PaymentDecisionPage: React.FC = () => {
                     {formatMinorAmount(record.requested_amount_paise, record.currency)}
                   </span>{' '}
                   at {record.merchant_name} ({record.merchant_domain}).
-                  {mode === 'live' ? ' Your authenticated session is sent to the PAYGUARD backend; no token is generated in your browser.' : ' (Development fixture simulation — no live payment occurs.)'}
+                  {mode === 'live' ? ' Your authenticated session is sent to the KYNEX backend; no token is generated in your browser.' : ' (Development fixture simulation — no live payment occurs.)'}
                 </p>
               </div>
               <Button variant="ghost" size="sm" onClick={() => setConfirming(false)}>

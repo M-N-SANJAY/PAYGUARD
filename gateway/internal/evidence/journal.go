@@ -16,7 +16,7 @@ import (
 )
 
 // FileJournalStore is a configurable, crash-resilient append-only NDJSON evidence journal
-// (e.g. `audit/payguard_evidence.ndjson`).
+// (e.g. `audit/kynex_evidence.ndjson`).
 //
 // SECURITY & IMMUTABILITY LIMITATION (explicitly documented):
 // A normal OS file is NOT immutable merely because records are appended. An attacker with

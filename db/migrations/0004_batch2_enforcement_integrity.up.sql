@@ -118,10 +118,10 @@ CREATE TRIGGER trg_audit_chain_state_no_delete
     FOR EACH ROW
     EXECUTE FUNCTION prevent_audit_chain_state_delete();
 
--- SECURITY DEFINER helpers owned by payguard_audit_writer.
--- payguard_app locks the audit head LAST in each state-transition transaction, computes
+-- SECURITY DEFINER helpers owned by kynex_audit_writer.
+-- kynex_app locks the audit head LAST in each state-transition transaction, computes
 -- canonical bytes and SHA-256(prev_hash || canonical_bytes), and appends atomically.
-CREATE OR REPLACE FUNCTION payguard_lock_audit_head()
+CREATE OR REPLACE FUNCTION kynex_lock_audit_head()
 RETURNS TABLE(last_seq_no BIGINT, last_hash BYTEA)
 LANGUAGE plpgsql
 SECURITY DEFINER
@@ -136,9 +136,9 @@ BEGIN
 END;
 $$;
 
-ALTER FUNCTION payguard_lock_audit_head() OWNER TO payguard_audit_writer;
+ALTER FUNCTION kynex_lock_audit_head() OWNER TO kynex_audit_writer;
 
-CREATE OR REPLACE FUNCTION payguard_append_audit_event_v2(
+CREATE OR REPLACE FUNCTION kynex_append_audit_event_v2(
     p_seq_no BIGINT,
     p_event_id UUID,
     p_event_type VARCHAR,
@@ -233,36 +233,36 @@ BEGIN
 END;
 $$;
 
-ALTER FUNCTION payguard_append_audit_event_v2(
+ALTER FUNCTION kynex_append_audit_event_v2(
     BIGINT, UUID, VARCHAR, VARCHAR, VARCHAR, VARCHAR, UUID, TIMESTAMPTZ, BYTEA, JSONB, TEXT[], BYTEA, BYTEA
-) OWNER TO payguard_audit_writer;
+) OWNER TO kynex_audit_writer;
 
 -- Strict least-privilege grants
-REVOKE ALL ON TABLE merchants, merchant_keys, audit_chain_state FROM PUBLIC, payguard_app, payguard_audit_writer, payguard_audit_verifier;
-REVOKE ALL ON FUNCTION payguard_lock_audit_head() FROM PUBLIC, payguard_app, payguard_audit_writer, payguard_audit_verifier;
-REVOKE ALL ON FUNCTION payguard_append_audit_event_v2(
+REVOKE ALL ON TABLE merchants, merchant_keys, audit_chain_state FROM PUBLIC, kynex_app, kynex_audit_writer, kynex_audit_verifier;
+REVOKE ALL ON FUNCTION kynex_lock_audit_head() FROM PUBLIC, kynex_app, kynex_audit_writer, kynex_audit_verifier;
+REVOKE ALL ON FUNCTION kynex_append_audit_event_v2(
     BIGINT, UUID, VARCHAR, VARCHAR, VARCHAR, VARCHAR, UUID, TIMESTAMPTZ, BYTEA, JSONB, TEXT[], BYTEA, BYTEA
-) FROM PUBLIC, payguard_app, payguard_audit_writer, payguard_audit_verifier;
+) FROM PUBLIC, kynex_app, kynex_audit_writer, kynex_audit_verifier;
 
--- payguard_app: merchant registry R/W + audit SECURITY DEFINER RPCs ONLY (no direct audit_events or audit_chain_state access)
-GRANT SELECT, INSERT, UPDATE ON merchants, merchant_keys TO payguard_app;
+-- kynex_app: merchant registry R/W + audit SECURITY DEFINER RPCs ONLY (no direct audit_events or audit_chain_state access)
+GRANT SELECT, INSERT, UPDATE ON merchants, merchant_keys TO kynex_app;
 -- Column-level grant on mission_versions allows stamping a one-time approval while keeping
 -- canonical_mission_json and canonical_digest_sha256 strictly immutable.
 GRANT UPDATE (approval_hmac, approval_key_id, approved_by_user_id, approved_by_session_id, approved_at)
-    ON mission_versions TO payguard_app;
-GRANT EXECUTE ON FUNCTION payguard_lock_audit_head() TO payguard_app;
-GRANT EXECUTE ON FUNCTION payguard_append_audit_event_v2(
+    ON mission_versions TO kynex_app;
+GRANT EXECUTE ON FUNCTION kynex_lock_audit_head() TO kynex_app;
+GRANT EXECUTE ON FUNCTION kynex_append_audit_event_v2(
     BIGINT, UUID, VARCHAR, VARCHAR, VARCHAR, VARCHAR, UUID, TIMESTAMPTZ, BYTEA, JSONB, TEXT[], BYTEA, BYTEA
-) TO payguard_app;
+) TO kynex_app;
 
--- payguard_audit_writer: owns SECURITY DEFINER audit functions & updates audit_chain_state
-GRANT SELECT, INSERT ON audit_events TO payguard_audit_writer;
-GRANT SELECT, UPDATE ON audit_chain_state TO payguard_audit_writer;
-GRANT USAGE, SELECT, UPDATE ON SEQUENCE audit_events_seq_no_seq TO payguard_audit_writer;
-GRANT EXECUTE ON FUNCTION payguard_lock_audit_head() TO payguard_audit_writer;
-GRANT EXECUTE ON FUNCTION payguard_append_audit_event_v2(
+-- kynex_audit_writer: owns SECURITY DEFINER audit functions & updates audit_chain_state
+GRANT SELECT, INSERT ON audit_events TO kynex_audit_writer;
+GRANT SELECT, UPDATE ON audit_chain_state TO kynex_audit_writer;
+GRANT USAGE, SELECT, UPDATE ON SEQUENCE audit_events_seq_no_seq TO kynex_audit_writer;
+GRANT EXECUTE ON FUNCTION kynex_lock_audit_head() TO kynex_audit_writer;
+GRANT EXECUTE ON FUNCTION kynex_append_audit_event_v2(
     BIGINT, UUID, VARCHAR, VARCHAR, VARCHAR, VARCHAR, UUID, TIMESTAMPTZ, BYTEA, JSONB, TEXT[], BYTEA, BYTEA
-) TO payguard_audit_writer;
+) TO kynex_audit_writer;
 
--- payguard_audit_verifier: read-only verification privileges
-GRANT SELECT ON audit_events, audit_chain_state, merchants, merchant_keys TO payguard_audit_verifier;
+-- kynex_audit_verifier: read-only verification privileges
+GRANT SELECT ON audit_events, audit_chain_state, merchants, merchant_keys TO kynex_audit_verifier;

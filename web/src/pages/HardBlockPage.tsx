@@ -99,7 +99,7 @@ export const HardBlockPage: React.FC = () => {
         </div>
 
         <h1 id="hardblock-heading" className="font-headline text-headline-lg text-on-surface">
-          PAYGUARD blocked this payment.
+          KYNEX blocked this payment.
         </h1>
         <p className="font-title text-title-md text-on-surface-variant">{record.summary}</p>
       </section>
@@ -179,11 +179,11 @@ export const HardBlockPage: React.FC = () => {
           <div className="p-space-6 grid grid-cols-1 sm:grid-cols-[200px_1fr] gap-space-2 sm:gap-space-6 items-start">
             <div className="flex items-center gap-space-2">
               <ShieldCheck className="w-4 h-4 text-primary shrink-0" aria-hidden="true" />
-              <span className="font-label text-label-lg text-on-surface">What PAYGUARD verified</span>
+              <span className="font-label text-label-lg text-on-surface">What KYNEX verified</span>
             </div>
             <p className="font-body text-body-md text-on-surface-variant">
               {record.mismatch_verification_summary ??
-                'Integrity verification failed. PAYGUARD issued zero payment permits and did not authorize dispatch.'}{' '}
+                'Integrity verification failed. KYNEX issued zero payment permits and did not authorize dispatch.'}{' '}
               {record.provider_confirmed_no_debit
                 ? 'No provider authorization was sent for this blocked request.'
                 : 'No debit-free confirmation has been reported by a payment provider.'}

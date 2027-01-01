@@ -13,11 +13,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/payguard/gateway/internal/evidence"
+	"github.com/kynex/gateway/internal/evidence"
 )
 
 func TestRFC8785CrossCheckWithRust(t *testing.T) {
-	// Same UTF-16 ordering vector tested in crates/payguard-core/tests/vpeb_tests.rs
+	// Same UTF-16 ordering vector tested in crates/kynex-core/tests/vpeb_tests.rs
 	raw := []byte("{\"\\u20ac\":\"Euro Sign\",\"\\r\":\"Carriage Return\",\"1\":\"One\",\"\\u0080\":\"Control\",\"\\ufb33\":\"Hebrew Letter Dalet With Dagesh\",\"\\ud83d\\ude00\":\"Emoji\",\"b\":\"Latin b\"}")
 	canon, err := evidence.RFC8785MarshalRaw(raw)
 	if err != nil {
@@ -226,7 +226,7 @@ func TestBundleIntegrityTamperingAndSigning(t *testing.T) {
 
 func TestFileJournalPersistenceDedupConcurrencyAndCorruption(t *testing.T) {
 	dir := t.TempDir()
-	path := filepath.Join(dir, "audit", "payguard_evidence.ndjson")
+	path := filepath.Join(dir, "audit", "kynex_evidence.ndjson")
 	now := time.Date(2026, 12, 30, 1, 0, 0, 0, time.UTC)
 
 	j, err := evidence.OpenFileJournalStore(path)

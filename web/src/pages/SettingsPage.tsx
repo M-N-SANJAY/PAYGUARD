@@ -110,7 +110,7 @@ export const SettingsPage: React.FC = () => {
       <section className="bg-surface-container border border-outline-variant rounded-lg p-space-6 flex flex-col gap-space-4">
         <h2 className="font-title text-title-lg text-on-surface">Data source mode</h2>
         <p className="font-body text-body-sm text-on-surface-variant">
-          Switch between your live PAYGUARD gateway session and explicitly labelled development fixture preview data.
+          Switch between your live KYNEX gateway session and explicitly labelled development fixture preview data.
         </p>
         <div className="flex flex-wrap gap-space-3">
           <Button variant={mode === 'live' ? 'primary' : 'secondary'} onClick={() => setMode('live')}>

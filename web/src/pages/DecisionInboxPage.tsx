@@ -26,7 +26,7 @@ export const DecisionInboxPage: React.FC = () => {
     <div className="flex flex-col gap-space-6">
       <PageHeader
         title="Decision inbox"
-        description="Payment requests paused by PAYGUARD that genuinely await your one-time decision."
+        description="Payment requests paused by KYNEX that genuinely await your one-time decision."
       />
 
       {assistantOptions.length > 1 && (

@@ -7,8 +7,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/payguard/gateway/internal/evidence"
-	"github.com/payguard/gateway/internal/server"
+	"github.com/kynex/gateway/internal/evidence"
+	"github.com/kynex/gateway/internal/server"
 )
 
 func TestFullConsumerConnectivityAgentsMerchantsPaymentsCancelApproveAndVPEB(t *testing.T) {

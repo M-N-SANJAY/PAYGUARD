@@ -1,4 +1,4 @@
-"""Unit tests for PAYGUARD's official AP2 verification adapter."""
+"""Unit tests for KYNEX's official AP2 verification adapter."""
 
 from __future__ import annotations
 
@@ -8,7 +8,7 @@ import json
 from ap2.sdk.generated.types.merchant import Merchant
 from ap2.sdk.mandate import MandateClient
 from ap2.sdk.utils import b64url_encode
-from payguard_ap2.fixtures import (
+from kynex_ap2.fixtures import (
     BASE_EVAL_TS,
     BASE_ISSUED_AT_TS,
     build_autonomous_ap2_bundle,
@@ -18,7 +18,7 @@ from payguard_ap2.fixtures import (
     export_public_jwk_dict,
     tamper_jwt_payload,
 )
-from payguard_ap2.verification import verify_ap2_request
+from kynex_ap2.verification import verify_ap2_request
 
 
 def test_valid_direct_bundle_with_payment_receipt() -> None:

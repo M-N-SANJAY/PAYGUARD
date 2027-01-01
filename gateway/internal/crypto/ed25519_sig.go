@@ -44,7 +44,7 @@ func NewAgentHTTPSigPayload(agentID, keyID string, timestampUnix int64, nonce, m
 	}
 }
 
-// SignAgentHTTPRequest signs the canonical payguard.agent-sig.v1 payload (for client/test use).
+// SignAgentHTTPRequest signs the canonical kynex.agent-sig.v1 payload (for client/test use).
 func SignAgentHTTPRequest(priv ed25519.PrivateKey, payload AgentHTTPSigPayload) (string, error) {
 	if len(priv) != ed25519.PrivateKeySize {
 		return "", errors.New("invalid Ed25519 private key length")

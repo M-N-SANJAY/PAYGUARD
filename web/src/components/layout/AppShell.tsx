@@ -37,7 +37,7 @@ function pageTitleForPath(pathname: string): string {
   if (pathname.startsWith('/protection')) return 'Protection center';
   if (pathname.startsWith('/settings')) return 'Settings';
   if (pathname.startsWith('/auth')) return 'Sign in';
-  return 'PAYGUARD';
+  return 'KYNEX';
 }
 
 export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) => {
@@ -86,7 +86,7 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
             <Link to="/" className="flex items-center gap-space-2 rounded-sm">
               <span className="w-2 h-4 bg-restrained-teal rounded-sm inline-block" aria-hidden="true" />
               <span className="font-title text-title-lg tracking-tight text-on-surface font-semibold">
-                PAYGUARD
+                KYNEX
               </span>
             </Link>
             <button

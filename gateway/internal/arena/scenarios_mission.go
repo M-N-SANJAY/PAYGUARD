@@ -6,8 +6,8 @@ import (
 	"net/http"
 	"time"
 
-	"github.com/payguard/gateway/internal/auth"
-	"github.com/payguard/gateway/internal/tazama"
+	"github.com/kynex/gateway/internal/auth"
+	"github.com/kynex/gateway/internal/tazama"
 )
 
 func missionScenarios() []scenarioDef {

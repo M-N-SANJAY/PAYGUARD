@@ -9,9 +9,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/payguard/gateway/internal/crypto"
-	"github.com/payguard/gateway/internal/db"
-	"github.com/payguard/gateway/internal/lifecycle"
+	"github.com/kynex/gateway/internal/crypto"
+	"github.com/kynex/gateway/internal/db"
+	"github.com/kynex/gateway/internal/lifecycle"
 )
 
 var validMissionIDRe = regexp.MustCompile(`^[A-Za-z0-9_-]{3,64}$`)
@@ -396,6 +396,7 @@ func (s *Server) handleCreateTxApproval(w http.ResponseWriter, r *http.Request) 
 		writeMissionErr(w, err)
 		return
 	}
+	s.notifyPaymentUpdated(req.TxID)
 	writeJSON(w, http.StatusCreated, view)
 }
 

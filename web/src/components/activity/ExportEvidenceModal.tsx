@@ -178,11 +178,11 @@ export const ExportEvidenceModal: React.FC<ExportEvidenceModalProps> = ({
     if (autoFormat === 'json') {
       const rec = scope === 'selected' ? selectedRecord : filteredRecords[0];
       const id = rec?.permit_id ?? rec?.tx_id ?? 'PERMIT_ID';
-      return `PAYGUARD_EVIDENCE_${id}.json`;
+      return `KYNEX_EVIDENCE_${id}.json`;
     }
     const start = (fromDate || 'START').replace(/-/g, '');
     const end = (toDate || 'END').replace(/-/g, '');
-    return `PAYGUARD_EVIDENCE_${start}_${end}.ndjson`;
+    return `KYNEX_EVIDENCE_${start}_${end}.ndjson`;
   }, [autoFormat, scope, selectedRecord, filteredRecords, fromDate, toDate]);
 
   if (!open) return null;
@@ -389,7 +389,7 @@ export const ExportEvidenceModal: React.FC<ExportEvidenceModalProps> = ({
                   Selected transaction
                 </span>
                 <span className="font-body text-body-sm text-on-surface-variant block">
-                  Single verifiable JSON record (payguard.vpeb.v1)
+                  Single verifiable JSON record (kynex.vpeb.v1)
                 </span>
               </div>
             </label>
@@ -523,7 +523,7 @@ export const ExportEvidenceModal: React.FC<ExportEvidenceModalProps> = ({
               </div>
             </div>
             <span className="font-mono text-mono-sm text-on-surface-variant shrink-0">
-              payguard.vpeb.v1
+              kynex.vpeb.v1
             </span>
           </div>
 

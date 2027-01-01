@@ -64,7 +64,7 @@ export const ProtectionCenterPage: React.FC = () => {
     <div className="flex flex-col gap-space-8">
       <PageHeader
         title="Protection center"
-        description="Real payment protection controls enforced by PAYGUARD. Device, SIM-swap, screen-sharing, and accessibility scans are intentionally not fabricated."
+        description="Real payment protection controls enforced by KYNEX. Device, SIM-swap, screen-sharing, and accessibility scans are intentionally not fabricated."
         actions={
           mode === 'live' ? (
             <Button variant="secondary" size="sm" onClick={() => void refreshHealth()}>
@@ -109,7 +109,7 @@ export const ProtectionCenterPage: React.FC = () => {
           </StatusBadge>
         </div>
         <p className="font-body text-body-sm text-on-surface-variant">
-          External risk intelligence supplements PAYGUARD checks and fails closed when unavailable. It can escalate or block a request, but never overrides a core PAYGUARD hard block or issues payment permits.
+          External risk intelligence supplements KYNEX checks and fails closed when unavailable. It can escalate or block a request, but never overrides a core KYNEX hard block or issues payment permits.
         </p>
         {riskHealth && (
           <dl className="grid grid-cols-1 sm:grid-cols-3 gap-space-4 pt-space-3 border-t border-outline-variant text-body-sm">

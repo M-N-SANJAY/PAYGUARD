@@ -41,6 +41,9 @@ export const MissionFormPage: React.FC = () => {
   const [txPerDay, setTxPerDay] = useState(String(existing?.velocity_ask_after ?? 3));
   const [expiryDays, setExpiryDays] = useState('7');
   const [verifiedOnly, setVerifiedOnly] = useState(existing?.verified_merchants_only ?? true);
+  const [firstTimeApproval, setFirstTimeApproval] = useState(
+    existing?.first_time_merchant_requires_approval ?? true,
+  );
   const [driftBps, setDriftBps] = useState(String(existing?.max_price_drift_bps ?? 300));
   const [currency, setCurrency] = useState(existing?.currency ?? 'INR');
   const [requireAp2, setRequireAp2] = useState(existing?.require_ap2_evidence ?? false);
@@ -104,6 +107,7 @@ export const MissionFormPage: React.FC = () => {
             max_total_paise: parsedTotal.paise,
             max_item_price_paise: parsedItem.paise,
             verified_merchants_only: verifiedOnly,
+            first_time_merchant_requires_approval: firstTimeApproval,
             max_price_drift_bps: parsedDriftBps,
             require_ap2_evidence: requireAp2,
             require_seller_quote: requireQuote,
@@ -121,7 +125,7 @@ export const MissionFormPage: React.FC = () => {
             max_qty_per_tx: 5,
             max_total_qty: Math.max(5, parsedTxLimit * parsedExpiryDays),
             verified_merchants_only: verifiedOnly,
-            first_time_merchant_requires_approval: true,
+            first_time_merchant_requires_approval: firstTimeApproval,
             max_price_drift_bps: parsedDriftBps,
             velocity_window_secs: 86400,
             velocity_ask_after: parsedTxLimit,
@@ -155,7 +159,7 @@ export const MissionFormPage: React.FC = () => {
           qty_bought: existing?.qty_bought ?? 0,
           qty_held: existing?.qty_held ?? 0,
           verified_merchants_only: verifiedOnly,
-          first_time_merchant_requires_approval: true,
+          first_time_merchant_requires_approval: firstTimeApproval,
           max_price_drift_bps: parsedDriftBps,
           fee_policy: 'REQUIRE_APPROVAL_ON_UNDISCLOSED_FEE',
           velocity_window_secs: 86400,
@@ -376,6 +380,17 @@ export const MissionFormPage: React.FC = () => {
             <label className="flex items-start gap-space-3 cursor-pointer">
               <input
                 type="checkbox"
+                checked={firstTimeApproval}
+                onChange={(e) => setFirstTimeApproval(e.target.checked)}
+                className="mt-1 rounded border-outline text-primary focus:ring-primary"
+              />
+              <span className="font-body text-body-sm text-on-surface">
+                Require step-up approval on first payment to a new merchant
+              </span>
+            </label>
+            <label className="flex items-start gap-space-3 cursor-pointer">
+              <input
+                type="checkbox"
                 checked={requireQuote}
                 onChange={(e) => setRequireQuote(e.target.checked)}
                 className="mt-1 rounded border-outline text-primary focus:ring-primary"
@@ -460,7 +475,7 @@ export const MissionFormPage: React.FC = () => {
           </dl>
 
           <p className="font-body text-body-sm text-on-surface-variant border-t border-outline-variant pt-space-3">
-            This summary previews your inputs only. PAYGUARD&apos;s backend and Rust engine remain authoritative for Mission validation and payment authorization.
+            This summary previews your inputs only. KYNEX&apos;s backend and Rust engine remain authoritative for Mission validation and payment authorization.
           </p>
         </aside>
       </form>

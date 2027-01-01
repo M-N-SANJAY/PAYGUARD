@@ -28,7 +28,7 @@ export const FocusedShell: React.FC<{
             <Link to="/" className="flex items-center gap-space-2 rounded-sm">
               <span className="w-2 h-4 bg-restrained-teal rounded-sm inline-block" aria-hidden="true" />
               <span className="font-title text-title-lg tracking-tight text-on-surface font-semibold">
-                PAYGUARD
+                KYNEX
               </span>
             </Link>
           </div>

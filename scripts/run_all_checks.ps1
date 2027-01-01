@@ -1,4 +1,4 @@
-# Run all PAYGUARD Phase 1 & Phase 2 build, lint, format, unit, integration, and CLI checks.
+# Run all KYNEX Phase 1 & Phase 2 build, lint, format, unit, integration, and CLI checks.
 $ErrorActionPreference = "Stop"
 
 $env:PATH = "$env:USERPROFILE\.cargo\bin;C:\Program Files\Go\bin;C:\Python313;C:\Python313\Scripts;$env:APPDATA\Python\Python313\Scripts;$env:PATH"
@@ -42,6 +42,6 @@ Invoke-Checked "Frontend Build" {
     Push-Location web
     try { npm run build } finally { Pop-Location }
 }
-Invoke-Checked "CLI Security Suite" { cargo run -p payguard-cli -- test }
+Invoke-Checked "CLI Security Suite" { cargo run -p kynex-cli -- test }
 
-Write-Host "`nALL PAYGUARD CHECKS PASSED." -ForegroundColor Green
+Write-Host "`nALL KYNEX CHECKS PASSED." -ForegroundColor Green

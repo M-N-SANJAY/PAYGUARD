@@ -3,8 +3,8 @@
 Drives the ACTUAL official Google AP2 sample role implementations in ``C:\\dev\\AP2``:
 - ``roles.merchant_agent.tools.create_checkout`` / ``storage``
 - ``roles.credentials_provider_agent.account_manager``
-- ``roles.merchant_payment_processor_agent.tools.initiate_payment`` (with ``PAYGUARD_ENABLED=true``)
-- ``payguard_ap2.processor_bridge`` -> Ed25519-signed HTTP ``POST /v1/payments/ap2/execute``
+- ``roles.merchant_payment_processor_agent.tools.initiate_payment`` (with ``KYNEX_ENABLED=true``)
+- ``kynex_ap2.processor_bridge`` -> Ed25519-signed HTTP ``POST /v1/payments/ap2/execute``
   and ``POST /v1/payments/{tx_id}/ap2/receipt``
 
 Reads JSON config from stdin (gateway URL, temp dir, agent Ed25519 key, mission ID, etc.),
@@ -284,7 +284,7 @@ def _invoke_mpp(
         if challenge_response is not None:
             data_parts.append({"challenge_response": challenge_response})
         if approval_token is not None:
-            data_parts.append({"payguard_approval_token": approval_token})
+            data_parts.append({"kynex_approval_token": approval_token})
 
         upd = _FakeUpdater(context_id, task_id)
         asyncio.run(
@@ -359,8 +359,8 @@ def main() -> None:
                     "checkout_mandate_sdjwt": cfg["checkout_mandate_sdjwt"],
                     "expected_total_minor": cfg.get("expected_total_minor"),
                 }
-                mpp_tools._PENDING_PAYGUARD_TASKS[cfg["task_id"]] = entry
-                mpp_tools._PENDING_PAYGUARD_TASKS[cfg["context_id"]] = entry
+                mpp_tools._PENDING_KYNEX_TASKS[cfg["task_id"]] = entry
+                mpp_tools._PENDING_KYNEX_TASKS[cfg["context_id"]] = entry
             cur_task = Task(
                 id=cfg["task_id"],
                 context_id=cfg["context_id"],

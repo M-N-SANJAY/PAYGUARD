@@ -7,7 +7,7 @@ import (
 	"os"
 	"time"
 
-	"github.com/payguard/gateway/internal/provider"
+	"github.com/kynex/gateway/internal/provider"
 )
 
 // ClaimedAttempt represents a single payment attempt leased exclusively by one recovery worker instance.

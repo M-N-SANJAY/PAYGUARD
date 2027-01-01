@@ -21,7 +21,7 @@ func authScenarios() []scenarioDef {
 
 	return []scenarioDef{
 		mk("A01", "Unregistered agent request", "An unknown agent submits a signed payment authorization request.",
-			"Attacker possesses a valid Ed25519 keypair not registered with PAYGUARD.",
+			"Attacker possesses a valid Ed25519 keypair not registered with KYNEX.",
 			"Active Mission owned by legitimate user.",
 			"HTTP 401 AGENT_AUTHENTICATION_FAILED; zero permit; zero provider calls.",
 			func(s *Sandbox, runID string, m ScenarioMetadata) ExecutionResult {

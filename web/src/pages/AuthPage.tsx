@@ -84,15 +84,15 @@ export const AuthPage: React.FC = () => {
   };
 
   return (
-    <FocusedShell backTo="/" backLabel="Back to PAYGUARD">
+    <FocusedShell backTo="/" backLabel="Back to KYNEX">
       <div className="flex flex-col gap-space-2">
         <h1 className="font-headline text-headline-lg text-on-surface">
-          {effectiveTab === 'setup' ? 'Set up PAYGUARD account' : 'Sign in to PAYGUARD'}
+          {effectiveTab === 'setup' ? 'Set up KYNEX account' : 'Sign in to KYNEX'}
         </h1>
         <p className="font-body text-body-md text-on-surface-variant">
           {effectiveTab === 'setup'
             ? 'No consumer account exists yet. Create the initial account with a WebAuthn passkey; public registration closes automatically afterward.'
-            : 'Use a WebAuthn passkey to start a short-lived, cookie-less Bearer session with your local PAYGUARD gateway.'}
+            : 'Use a WebAuthn passkey to start a short-lived, cookie-less Bearer session with your local KYNEX gateway.'}
         </p>
       </div>
 

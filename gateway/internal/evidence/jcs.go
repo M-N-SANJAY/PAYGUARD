@@ -15,7 +15,7 @@ import (
 )
 
 // ErrFloatingPointForbidden is returned when a float value appears in an RFC 8785 VPEB payload.
-var ErrFloatingPointForbidden = errors.New("floating-point numbers are forbidden in RFC 8785 PAYGUARD evidence payloads")
+var ErrFloatingPointForbidden = errors.New("floating-point numbers are forbidden in RFC 8785 KYNEX evidence payloads")
 
 func cmpUTF16(a, b string) int {
 	ua := utf16.Encode([]rune(a))
@@ -170,7 +170,7 @@ func writeJCSValue(buf *bytes.Buffer, val any) error {
 }
 
 // RFC8785MarshalRaw canonicalizes raw JSON bytes according to RFC 8785 (integer numbers only),
-// matching crates/payguard-core/src/jcs.rs byte-for-byte.
+// matching crates/kynex-core/src/jcs.rs byte-for-byte.
 func RFC8785MarshalRaw(raw []byte) ([]byte, error) {
 	dec := json.NewDecoder(bytes.NewReader(raw))
 	dec.UseNumber()

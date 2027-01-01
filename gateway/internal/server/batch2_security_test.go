@@ -23,16 +23,16 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/payguard/gateway/internal/audit"
-	"github.com/payguard/gateway/internal/auth"
-	"github.com/payguard/gateway/internal/crypto"
-	"github.com/payguard/gateway/internal/db"
-	"github.com/payguard/gateway/internal/provider"
-	"github.com/payguard/gateway/internal/recovery"
-	"github.com/payguard/gateway/internal/server"
-	"github.com/payguard/gateway/internal/testpg"
-	pgwebauthn "github.com/payguard/gateway/internal/webauthn"
-	"github.com/payguard/gateway/internal/worker"
+	"github.com/kynex/gateway/internal/audit"
+	"github.com/kynex/gateway/internal/auth"
+	"github.com/kynex/gateway/internal/crypto"
+	"github.com/kynex/gateway/internal/db"
+	"github.com/kynex/gateway/internal/provider"
+	"github.com/kynex/gateway/internal/recovery"
+	"github.com/kynex/gateway/internal/server"
+	"github.com/kynex/gateway/internal/testpg"
+	pgwebauthn "github.com/kynex/gateway/internal/webauthn"
+	"github.com/kynex/gateway/internal/worker"
 )
 
 type durableEnv struct {
@@ -158,7 +158,7 @@ func (e *durableEnv) startGateway(withPython bool) {
 
 	waSvc, err := pgwebauthn.NewService(pgwebauthn.Config{
 		RPID:          "localhost",
-		RPDisplayName: "PAYGUARD",
+		RPDisplayName: "KYNEX",
 		RPOrigins:     []string{"http://localhost:5173"},
 		SessionTTL:    10 * time.Minute,
 		ChallengeTTL:  3 * time.Minute,
@@ -890,7 +890,7 @@ func TestBatch2_24_AP2ReplayAfterProcessRestart(t *testing.T) {
 import json
 from ap2.sdk.utils import compute_sha256_b64url
 from ap2.sdk.generated.types.merchant import Merchant
-from payguard_ap2.fixtures import build_autonomous_ap2_bundle, default_concert_ticket_line_item, default_synthetic_keys
+from kynex_ap2.fixtures import build_autonomous_ap2_bundle, default_concert_ticket_line_item, default_synthetic_keys
 keys = default_synthetic_keys()
 now = %d
 b = build_autonomous_ap2_bundle(
@@ -995,7 +995,7 @@ print(json.dumps({
 // API Boundary Hardening: Security headers, no cookies, CORS allowlist, Host validation, Rate limit 429, Audit HTTP endpoints.
 func TestBatch2_APIBoundaryHardeningAndAuditEndpoints(t *testing.T) {
 	e := newDurableEnv(t, server.SecurityConfig{
-		AllowedOrigins: []string{"https://app.payguard.local"},
+		AllowedOrigins: []string{"https://app.kynex.local"},
 		AllowedHosts:   []string{"127.0.0.1", "localhost"},
 		RateLimitRPS:   1,
 		RateLimitBurst: 2,
@@ -1003,7 +1003,7 @@ func TestBatch2_APIBoundaryHardeningAndAuditEndpoints(t *testing.T) {
 
 	// 1. Security headers & cookie-less check + allowed CORS Origin.
 	req, _ := http.NewRequest(http.MethodGet, e.ts.URL+"/healthz", nil)
-	req.Header.Set("Origin", "https://app.payguard.local")
+	req.Header.Set("Origin", "https://app.kynex.local")
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
 		t.Fatalf("healthz: %v", err)
@@ -1011,7 +1011,7 @@ func TestBatch2_APIBoundaryHardeningAndAuditEndpoints(t *testing.T) {
 	resp.Body.Close()
 	if resp.Header.Get("X-Content-Type-Options") != "nosniff" || resp.Header.Get("X-Frame-Options") != "DENY" ||
 		resp.Header.Get("Content-Security-Policy") == "" || resp.Header.Get("Set-Cookie") != "" ||
-		resp.Header.Get("Access-Control-Allow-Origin") != "https://app.payguard.local" {
+		resp.Header.Get("Access-Control-Allow-Origin") != "https://app.kynex.local" {
 		t.Fatalf("missing security headers or unexpected cookie: %+v", resp.Header)
 	}
 

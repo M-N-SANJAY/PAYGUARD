@@ -19,13 +19,13 @@ import (
 	"github.com/go-webauthn/webauthn/protocol"
 	gowebauthn "github.com/go-webauthn/webauthn/webauthn"
 
-	"github.com/payguard/gateway/internal/auth"
-	"github.com/payguard/gateway/internal/crypto"
+	"github.com/kynex/gateway/internal/auth"
+	"github.com/kynex/gateway/internal/crypto"
 )
 
 const (
 	defaultDevRPID        = "localhost"
-	defaultDevDisplayName = "PAYGUARD"
+	defaultDevDisplayName = "KYNEX"
 	defaultSessionTTLSecs = 600
 	minSessionTTLSecs     = 60
 	maxSessionTTLSecs     = 3600
@@ -60,9 +60,9 @@ type Config struct {
 // ConfigFromEnv loads and strictly validates WebAuthn settings from environment variables.
 // Production mode fails closed when RP ID or origins are missing or use insecure non-loopback HTTP.
 func ConfigFromEnv(mode crypto.RuntimeMode) (Config, error) {
-	rpID := strings.TrimSpace(os.Getenv("PAYGUARD_WEBAUTHN_RP_ID"))
-	displayName := strings.TrimSpace(os.Getenv("PAYGUARD_WEBAUTHN_RP_DISPLAY_NAME"))
-	originsRaw := strings.TrimSpace(os.Getenv("PAYGUARD_WEBAUTHN_RP_ORIGINS"))
+	rpID := strings.TrimSpace(os.Getenv("KYNEX_WEBAUTHN_RP_ID"))
+	displayName := strings.TrimSpace(os.Getenv("KYNEX_WEBAUTHN_RP_DISPLAY_NAME"))
+	originsRaw := strings.TrimSpace(os.Getenv("KYNEX_WEBAUTHN_RP_ORIGINS"))
 
 	if displayName == "" {
 		displayName = defaultDevDisplayName
@@ -87,26 +87,26 @@ func ConfigFromEnv(mode crypto.RuntimeMode) (Config, error) {
 		}
 	} else {
 		if rpID == "" {
-			return Config{}, fmt.Errorf("%w: PAYGUARD_WEBAUTHN_RP_ID is required in production mode", ErrInvalidConfig)
+			return Config{}, fmt.Errorf("%w: KYNEX_WEBAUTHN_RP_ID is required in production mode", ErrInvalidConfig)
 		}
 		if len(origins) == 0 {
-			return Config{}, fmt.Errorf("%w: PAYGUARD_WEBAUTHN_RP_ORIGINS is required in production mode", ErrInvalidConfig)
+			return Config{}, fmt.Errorf("%w: KYNEX_WEBAUTHN_RP_ORIGINS is required in production mode", ErrInvalidConfig)
 		}
 	}
 
 	sessionSecs := defaultSessionTTLSecs
-	if raw := strings.TrimSpace(os.Getenv("PAYGUARD_SESSION_TTL_SECS")); raw != "" {
+	if raw := strings.TrimSpace(os.Getenv("KYNEX_SESSION_TTL_SECS")); raw != "" {
 		v, err := strconv.Atoi(raw)
 		if err != nil {
-			return Config{}, fmt.Errorf("%w: invalid PAYGUARD_SESSION_TTL_SECS", ErrInvalidConfig)
+			return Config{}, fmt.Errorf("%w: invalid KYNEX_SESSION_TTL_SECS", ErrInvalidConfig)
 		}
 		sessionSecs = v
 	}
 	chalSecs := defaultChalTTLSecs
-	if raw := strings.TrimSpace(os.Getenv("PAYGUARD_WEBAUTHN_CHALLENGE_TTL_SECS")); raw != "" {
+	if raw := strings.TrimSpace(os.Getenv("KYNEX_WEBAUTHN_CHALLENGE_TTL_SECS")); raw != "" {
 		v, err := strconv.Atoi(raw)
 		if err != nil {
-			return Config{}, fmt.Errorf("%w: invalid PAYGUARD_WEBAUTHN_CHALLENGE_TTL_SECS", ErrInvalidConfig)
+			return Config{}, fmt.Errorf("%w: invalid KYNEX_WEBAUTHN_CHALLENGE_TTL_SECS", ErrInvalidConfig)
 		}
 		chalSecs = v
 	}

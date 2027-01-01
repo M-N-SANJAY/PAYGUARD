@@ -9,9 +9,9 @@ import (
 	"time"
 )
 
-const PolicyVersion = "payguard-tazama-policy-v1"
+const PolicyVersion = "kynex-tazama-policy-v1"
 
-// ExternalRiskVerdict matches payguard_core::risk::ExternalRiskVerdict.
+// ExternalRiskVerdict matches kynex_core::risk::ExternalRiskVerdict.
 const (
 	VerdictClear               = "CLEAR"
 	VerdictAskUser             = "ASK_USER"
@@ -26,7 +26,7 @@ const (
 	VerdictUnknownOutcome      = "UNKNOWN_OUTCOME"
 )
 
-// MappedOutcome holds the validated, deterministic PAYGUARD policy mapping of a Tazama CMSRequest.
+// MappedOutcome holds the validated, deterministic KYNEX policy mapping of a Tazama CMSRequest.
 type MappedOutcome struct {
 	Verdict               string
 	TazamaEvaluationID    string
@@ -44,7 +44,7 @@ type MappedOutcome struct {
 }
 
 // ValidateAndMapCMSRequest validates an incoming Tazama v4.0.0 CMSRequest envelope against the
-// expected PAYGUARD correlation identifiers and maps it deterministically under PolicyVersion.
+// expected KYNEX correlation identifiers and maps it deterministically under PolicyVersion.
 func ValidateAndMapCMSRequest(raw []byte, expectedMsgID, expectedInstrID, expectedEndToEndID, expectedTenant string, now time.Time, maxAge time.Duration) MappedOutcome {
 	sum := sha256.Sum256(raw)
 	digestHex := hex.EncodeToString(sum[:])

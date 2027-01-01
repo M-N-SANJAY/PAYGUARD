@@ -1,16 +1,16 @@
 {
-  "schema_version": "payguard.trusted_merchants.v1",
-  "trust_anchor_notice": "SYNTHETIC PROTOTYPE TRUST ANCHORS ONLY — NOT PRODUCTION KEYS. Public JWKs only; private signing keys are never included.",
+  "schema_version": "kynex.trusted_merchants.v1",
+  "trust_anchor_notice": "SYNTHETIC PROTOTYPE TRUST ANCHORS ONLY \u2014 NOT PRODUCTION KEYS. Public JWKs only; private signing keys are never included.",
   "merchants": [
     {
       "merchant_id": "MERCHANT_AMAZON_IN",
       "display_name": "Amazon India",
       "public_jwk": {
-        "kty": "EC",
         "crv": "P-256",
         "kid": "merchant-amazon-in-1",
-        "x": "q8CZI6EZZs-vBlaZ7J5_fqmV3QRRRjKSSLyU9cDj4iM",
-        "y": "qV9FW1WaCI0UxFiC3YbNFu5pBzoEFsCeLWixraq2FKQ"
+        "kty": "EC",
+        "x": "_a82Ub9HWcI2HP1iNl9efWXsTAFB9Obt1T31PEzT7_Y",
+        "y": "wDgz50I1nEUUIFQtdw_lxfgksOxUj8b3TmZ2FmDgZAU"
       }
     }
   ]

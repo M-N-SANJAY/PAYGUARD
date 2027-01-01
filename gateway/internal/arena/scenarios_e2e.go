@@ -8,8 +8,8 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/payguard/gateway/internal/provider"
-	"github.com/payguard/gateway/internal/tazama"
+	"github.com/kynex/gateway/internal/provider"
+	"github.com/kynex/gateway/internal/tazama"
 )
 
 // e2eScenarios implements all 10 mandatory end-to-end workflows from Batch 3 Part C Section 15.
@@ -28,7 +28,7 @@ func e2eScenarios() []scenarioDef {
 
 	return []scenarioDef{
 		mk("E2E_01", "Legitimate purchase",
-			"Agent -> PAYGUARD -> Mission validation -> Tazama CLEAR -> Rust ALLOW -> permit -> mock provider -> capture -> confirmed + ACCP/ACSP/ACCC feedback + audit.",
+			"Agent -> KYNEX -> Mission validation -> Tazama CLEAR -> Rust ALLOW -> permit -> mock provider -> capture -> confirmed + ACCP/ACSP/ACCC feedback + audit.",
 			"Payment completes end-to-end with verified audit chain and accurate ISO 20022 feedback stages.",
 			func(s *Sandbox, runID string, m ScenarioMetadata) ExecutionResult {
 				t0 := time.Now()
@@ -79,7 +79,7 @@ func e2eScenarios() []scenarioDef {
 			}),
 
 		mk("E2E_02", "High-risk purchase",
-			"Agent -> PAYGUARD -> Tazama HIGH_RISK (score=600) -> Rust BLOCK -> zero permit -> zero provider calls -> audit.",
+			"Agent -> KYNEX -> Tazama HIGH_RISK (score=600) -> Rust BLOCK -> zero permit -> zero provider calls -> audit.",
 			"Blocked with zero permit and zero provider calls.",
 			func(s *Sandbox, runID string, m ScenarioMetadata) ExecutionResult {
 				t0 := time.Now()
@@ -110,7 +110,7 @@ func e2eScenarios() []scenarioDef {
 			}),
 
 		mk("E2E_03", "Tazama outage",
-			"Agent -> PAYGUARD -> Tazama unavailable -> fail-closed BLOCK -> zero permit -> zero provider calls.",
+			"Agent -> KYNEX -> Tazama unavailable -> fail-closed BLOCK -> zero permit -> zero provider calls.",
 			"Fail-closed BLOCK with zero permit and zero provider calls.",
 			func(s *Sandbox, runID string, m ScenarioMetadata) ExecutionResult {
 				t0 := time.Now()
