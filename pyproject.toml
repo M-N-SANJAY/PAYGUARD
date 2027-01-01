@@ -32,3 +32,10 @@ target-version = "py311"
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "UP", "B", "SIM"]
+
+[tool.uv]
+override-dependencies = [
+    "cryptography>=50.0.0",
+    "jwcrypto>=1.5.7",
+    "pytest>=9.0.3",
+]
